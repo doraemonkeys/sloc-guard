@@ -187,3 +187,59 @@ fn subtree_scope_sibling_rule_applies_in_base_and_nested_dirs() {
         ]
     );
 }
+
+#[test]
+fn unrooted_trailing_slash_dir_matches_exact_scope_and_skips_descendant_scopes() {
+    let config = StructureConfig {
+        max_files: Some(10),
+        rules: vec![
+            make_rule("src", Some(2)),
+            make_rule("src/*", Some(50)),
+            make_rule("src/**", Some(100)),
+        ],
+        ..Default::default()
+    };
+    let checker = StructureChecker::new(&config).unwrap();
+
+    // Simulate unrooted `scan_with_structure("src/")` where HashMap preserves `"src/"`.
+    let mut stats = HashMap::new();
+    stats.insert(PathBuf::from("src/"), dir_stats(3, 0, 0));
+    let tree = dir_tree(stats);
+
+    let violations = checker.check(&tree);
+    assert_eq!(violations.len(), 1);
+    assert_eq!(violations[0].limit, 2);
+}
+
+#[test]
+fn explain_with_trailing_slash_path_matches_exact_scope_and_inventory() {
+    let config = StructureConfig {
+        max_files: Some(10),
+        rules: vec![
+            make_rule("src", Some(2)),
+            make_rule("src/*", Some(50)),
+            make_rule("src/**", Some(100)),
+        ],
+        ..Default::default()
+    };
+    let checker = StructureChecker::new(&config).unwrap();
+
+    let mut stats = HashMap::new();
+    stats.insert(PathBuf::from("src"), dir_stats(3, 0, 1));
+    let tree = dir_tree(stats);
+
+    let explanation = checker.explain(Path::new("src/"), DirInventorySource::ConfiguredScan(&tree));
+    assert_eq!(explanation.effective_max_files, Some(2));
+    assert!(matches!(
+        explanation.matched_rule,
+        StructureRuleMatch::Rule {
+            index: 0,
+            ref pattern,
+            ..
+        } if pattern == "src"
+    ));
+    assert!(matches!(
+        explanation.inventory,
+        crate::checker::explain::DirInventory::ConfiguredScan { .. }
+    ));
+}

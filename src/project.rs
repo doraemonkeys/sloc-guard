@@ -512,4 +512,20 @@ mod tests {
             assert_eq!(paths.physical(input), input);
         }
     }
+
+    #[test]
+    fn rooted_paths_preserve_drive_and_root_semantics_with_trailing_separators() {
+        let unix = ProjectPaths::rooted_with_cwd(PathBuf::from("/"), PathBuf::from("/"));
+        assert_eq!(unix.logical(Path::new("/")), PathBuf::from("."));
+        assert_eq!(unix.logical(Path::new(".//")), PathBuf::from("."));
+        assert_eq!(unix.logical(Path::new("src/")), PathBuf::from("src"));
+
+        let win = ProjectPaths::rooted_with_cwd(PathBuf::from(r"C:\"), PathBuf::from(r"C:\sub"));
+        assert_eq!(win.logical(Path::new(r"C:\")), PathBuf::from("."));
+        assert_eq!(win.logical(Path::new(r"C:\sub\")), PathBuf::from("sub"));
+        assert_eq!(
+            win.logical(Path::new(r"C:file.rs")),
+            PathBuf::from("sub/file.rs")
+        );
+    }
 }

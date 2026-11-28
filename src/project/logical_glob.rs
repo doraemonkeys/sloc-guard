@@ -77,38 +77,69 @@ impl ScopeMatcher {
     }
 }
 
-/// Normalize a logical path for consistent glob pattern matching.
-///
-/// Leading `./` is removed and separators are converted to `/`. A bare `.` becomes an empty path,
-/// representing the configuration root.
-#[must_use]
-pub fn normalize_for_matching(path: &Path) -> PathBuf {
-    let path_str = path.to_string_lossy();
-    let stripped = path_str
+/// Strip trailing path separators from a candidate path while preserving filesystem roots
+/// (`/` and Windows drive roots such as `C:/`).
+fn strip_trailing_non_root_separators(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    if trimmed.len() == path.len() {
+        return path;
+    }
+
+    if trimmed.is_empty() {
+        // Pure separator path (`/` or `\`, possibly repeated): preserve one root separator.
+        return &path[..1];
+    }
+
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        // Windows drive root (`C:/`, `C:\`, `C:///`): keep one separator so it does not
+        // degrade into a drive-relative path (`C:`).
+        return &path[..3];
+    }
+
+    trimmed
+}
+
+/// Shared leading-dot and separator normalization used by both candidate paths and path globs.
+fn normalize_logical_prefix_and_separators(raw: &str) -> String {
+    let stripped = raw
         .strip_prefix("./")
-        .or_else(|| path_str.strip_prefix(".\\"))
-        .unwrap_or(&path_str);
+        .or_else(|| raw.strip_prefix(".\\"))
+        .unwrap_or(raw);
 
     if stripped.is_empty() || stripped == "." {
-        return PathBuf::new();
+        return String::new();
     }
 
     if stripped.contains('\\') {
-        PathBuf::from(stripped.replace('\\', "/"))
+        stripped.replace('\\', "/")
     } else {
-        PathBuf::from(stripped)
+        stripped.to_string()
     }
+}
+
+/// Normalize a candidate logical path for consistent `globset` matching.
+///
+/// Non-root trailing separators are stripped so paths such as `src/` match exact scopes
+/// (`src`) instead of missing them or falsely triggering descendant globs (`src/*`, `src/**`).
+/// One leading `./` (or `.\`) is removed, separators are converted to `/`, and a bare `.`
+/// becomes an empty path representing the configuration root.
+#[must_use]
+pub fn normalize_for_matching(path: &Path) -> PathBuf {
+    let path_str = path.to_string_lossy();
+    let trimmed = strip_trailing_non_root_separators(&path_str);
+    PathBuf::from(normalize_logical_prefix_and_separators(trimmed))
 }
 
 /// Normalize a configuration glob into the same namespace as logical path candidates.
 ///
-/// This removes one leading `./` (or `.\`) and normalizes path separators while preserving
-/// parent components such as `../`. Basename-only patterns should not use this helper.
+/// Removes one leading `./` (or `.\`) and normalizes path separators while preserving
+/// parent components such as `../` and trailing separators (which carry pattern semantics
+/// such as subtree scopes and directory-only rules). Basename-only patterns should not use
+/// this helper.
 #[must_use]
 pub fn normalize_pattern_for_matching(pattern: &str) -> String {
-    normalize_for_matching(Path::new(pattern))
-        .to_string_lossy()
-        .into_owned()
+    normalize_logical_prefix_and_separators(pattern)
 }
 
 /// Compile a configuration-root-relative path glob with shared logical-path normalization.
@@ -232,6 +263,100 @@ mod tests {
             .unwrap()
             .compile_matcher();
         assert!(src.is_match(normalize_for_matching(Path::new("./src/lib"))));
+    }
+
+    #[test]
+    fn normalize_for_matching_strips_non_root_trailing_separators() {
+        assert_eq!(
+            normalize_for_matching(Path::new("src/")),
+            PathBuf::from("src")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new("src///")),
+            PathBuf::from("src")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new(r"src\")),
+            PathBuf::from("src")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new("./src/lib/")),
+            PathBuf::from("src/lib")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new(r".\src\lib\")),
+            PathBuf::from("src/lib")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new("../")),
+            PathBuf::from("..")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new("../src/")),
+            PathBuf::from("../src")
+        );
+        assert_eq!(normalize_for_matching(Path::new(".//")), PathBuf::new());
+        assert_eq!(normalize_for_matching(Path::new("./.")), PathBuf::new());
+        assert_eq!(normalize_for_matching(Path::new("././")), PathBuf::new());
+    }
+
+    #[test]
+    fn normalize_for_matching_preserves_filesystem_roots() {
+        assert_eq!(normalize_for_matching(Path::new("/")), PathBuf::from("/"));
+        assert_eq!(normalize_for_matching(Path::new("///")), PathBuf::from("/"));
+        assert_eq!(normalize_for_matching(Path::new(r"\")), PathBuf::from("/"));
+        assert_eq!(
+            normalize_for_matching(Path::new("C:/")),
+            PathBuf::from("C:/")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new(r"C:\")),
+            PathBuf::from("C:/")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new("C:///")),
+            PathBuf::from("C:/")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new(r"C:\\")),
+            PathBuf::from("C:/")
+        );
+        assert_eq!(normalize_for_matching(Path::new("C:")), PathBuf::from("C:"));
+        assert_eq!(
+            normalize_for_matching(Path::new("C:/repo/")),
+            PathBuf::from("C:/repo")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new(r"\\server\share\")),
+            PathBuf::from("//server/share")
+        );
+    }
+
+    #[test]
+    fn normalize_pattern_for_matching_preserves_trailing_separators() {
+        assert_eq!(normalize_pattern_for_matching("src/"), "src/");
+        assert_eq!(normalize_pattern_for_matching(r"src\"), "src/");
+        assert_eq!(normalize_pattern_for_matching("./src/"), "src/");
+        assert_eq!(
+            normalize_pattern_for_matching("**/node_modules/"),
+            "**/node_modules/"
+        );
+        assert_eq!(normalize_pattern_for_matching("./"), "");
+        assert_eq!(normalize_pattern_for_matching(r".\"), "");
+    }
+
+    #[test]
+    fn trailing_slash_candidate_matches_exact_scope_without_triggering_descendants() {
+        let candidate = normalize_for_matching(Path::new("src/"));
+
+        assert!(ScopeMatcher::compile("src").unwrap().is_match(&candidate));
+        assert!(ScopeMatcher::compile("src/").unwrap().is_match(&candidate));
+        assert!(!ScopeMatcher::compile("src/*").unwrap().is_match(&candidate));
+        assert!(
+            !ScopeMatcher::compile("src/**")
+                .unwrap()
+                .is_match(&candidate)
+        );
     }
 
     #[test]
