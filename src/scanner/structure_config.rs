@@ -58,7 +58,9 @@ pub struct StructureScanConfig {
     /// scanner exclusions. Prefixes remain configuration-root-relative instead of being reduced
     /// to basenames, so `core/vendor/**` cannot prune `apps/vendor`.
     pub scanner_exclude_dir_names: Vec<String>,
-    /// Ignore directories whose subtrees contain no visible (non-excluded) files.
+    /// Ignore physically empty directories (and nested physically empty subtrees).
+    /// Directories whose contents are all excluded by `.gitignore`, `scanner.exclude`,
+    /// or no-follow symlink handling are always omitted.
     pub ignore_empty_dirs: bool,
     /// Allowlist rules from structure.rules with `allow_extensions`/`allow_patterns`.
     pub allowlist_rules: Vec<AllowlistRule>,
@@ -163,7 +165,7 @@ impl StructureScanConfigBuilder {
         self
     }
 
-    /// Configure whether directories with no visible files in their subtrees are ignored.
+    /// Configure whether physically empty directories (and nested empty subtrees) are ignored.
     #[must_use]
     pub const fn ignore_empty_dirs(mut self, ignore: bool) -> Self {
         self.ignore_empty_dirs = ignore;

@@ -142,7 +142,7 @@ fn check_structure_enforces_empty_directories_when_ignore_empty_dirs_is_false() 
 version = "2"
 
 [scanner]
-gitignore = false
+gitignore = true
 exclude = []
 
 [content]
@@ -151,30 +151,34 @@ max_lines = 100
 
 [structure]
 max_dirs = 1
-deny_dirs = ["forbidden"]
+deny_dirs = ["forbidden", "logs"]
 ignore_empty_dirs = false
 "#,
     );
+    fixture.create_file(".gitignore", "*.log\n");
     fixture.create_rust_file("src/valid/a.rs", 1);
     fixture.create_dir("src/forbidden");
+    // Directory whose entries are all gitignored remains omitted even with ignore_empty_dirs = false
+    fixture.create_file("src/logs/debug.log", "ignored\n");
 
     sloc_guard!()
         .current_dir(fixture.path())
         .args(["check", "src", "--no-sloc-cache"])
         .assert()
         .code(1)
-        .stdout(predicate::str::contains("forbidden"));
+        .stdout(predicate::str::contains("forbidden"))
+        .stdout(predicate::str::contains("logs").not());
 }
 
 #[test]
-fn check_verbose_reports_ignored_empty_directories_on_stderr() {
+fn check_verbose_reports_ignored_empty_and_excluded_only_directories_on_stderr() {
     let fixture = TestFixture::new();
     fixture.create_config(
         r#"
 version = "2"
 
 [scanner]
-gitignore = false
+gitignore = true
 exclude = []
 
 [content]
@@ -185,6 +189,7 @@ max_lines = 100
 max_dirs = 5
 "#,
     );
+    fixture.create_file(".gitignore", "*.log\n");
     fixture.create_rust_file("src/main.rs", 1);
     fixture.create_dir("src/empty_one");
 
@@ -193,12 +198,11 @@ max_dirs = 5
         .args(["check", "src", "--no-sloc-cache", "-v"])
         .assert()
         .success()
-        .stderr(predicate::str::contains(
-            "Ignored 1 directory with no visible files.",
-        ))
+        .stderr(predicate::str::contains("Ignored 1 empty directory."))
         .stderr(predicate::str::contains("ignore_empty_dirs = false"));
 
     fixture.create_dir("src/empty_two");
+    fixture.create_file("src/logs/debug.log", "ignored\n");
 
     sloc_guard!()
         .current_dir(fixture.path())
@@ -206,8 +210,66 @@ max_dirs = 5
         .assert()
         .success()
         .stderr(predicate::str::contains(
-            "Ignored 2 directories with no visible files.",
+            "Ignored 2 empty directories and skipped 1 directory whose entries are all excluded.",
         ));
+}
+
+#[test]
+fn check_all_empty_dirs_emits_notice_without_verbose_in_text_mode() {
+    let fixture = TestFixture::new();
+    fixture.create_dir("tmp/a");
+    fixture.create_dir("tmp/b");
+    fixture.create_dir("tmp/c");
+
+    // Ad-hoc CLI structure check on a purely empty directory tree explains why nothing failed.
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args([
+            "check",
+            "tmp",
+            "--no-config",
+            "--no-sloc-cache",
+            "--max-dirs",
+            "2",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "All 4 scanned directories are empty and were ignored; no structure checks were evaluated.",
+        ))
+        .stderr(predicate::str::contains("ignore_empty_dirs = false"));
+
+    // --quiet and structured JSON output stay clean.
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args([
+            "check",
+            "tmp",
+            "--no-config",
+            "--no-sloc-cache",
+            "--max-dirs",
+            "2",
+            "--quiet",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("empty and were ignored").not());
+
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args([
+            "check",
+            "tmp",
+            "--no-config",
+            "--no-sloc-cache",
+            "--max-dirs",
+            "2",
+            "--format",
+            "json",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("empty and were ignored").not());
 }
 
 #[test]

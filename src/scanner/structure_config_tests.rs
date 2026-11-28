@@ -13,7 +13,9 @@ fn scan_result_default() {
     let result = ScanResult::default();
     assert!(result.files.is_empty());
     assert!(result.directories.is_empty());
-    assert_eq!(result.ignored_empty_dir_count(), 0);
+    assert!(!result.has_active_dirs());
+    assert_eq!(result.total_ignored_empty_dirs(), 0);
+    assert_eq!(result.total_excluded_only_dirs(), 0);
     assert!(result.allowlist_violations.is_empty());
 }
 

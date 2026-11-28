@@ -293,7 +293,7 @@ max_dirs = 5
 // =============================================================================
 
 #[test]
-fn explain_empty_directory_reports_no_visible_files_basis() {
+fn explain_empty_directory_reports_empty_basis() {
     let fixture = TestFixture::new();
     fixture.create_config(CONFIG_WITH_STRUCTURE_RULES);
     fixture.create_dir("src/empty_dir");
@@ -304,8 +304,9 @@ fn explain_empty_directory_reports_no_visible_files_basis() {
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "Counts:  ignored - no visible files in this directory subtree",
-        ));
+            "Counts:  ignored - directory subtree is physically empty",
+        ))
+        .stdout(predicate::str::contains("ignore_empty_dirs = false"));
 
     let output = sloc_guard!()
         .current_dir(fixture.path())
@@ -316,8 +317,64 @@ fn explain_empty_directory_reports_no_visible_files_basis() {
         .stdout
         .clone();
     let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(json["inventory"]["basis"], "no_visible_files");
-    assert_eq!(json["ignore_empty_dirs"], true);
+    assert_eq!(json["inventory"]["basis"], "empty");
+}
+
+#[test]
+fn explain_all_entries_excluded_directory_reports_distinct_basis() {
+    let fixture = TestFixture::new();
+    fixture.create_config(
+        r#"
+version = "2"
+
+[scanner]
+gitignore = true
+
+[structure]
+max_files = 10
+max_dirs = 5
+"#,
+    );
+    fixture.create_file(".gitignore", "*.log\n");
+    fixture.create_rust_file("src/active/lib.rs", 1);
+    fixture.create_dir("src/empty_dir");
+    fixture.create_file("src/logs/debug.log", "ignored\n");
+
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args(["explain", "src/logs"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Counts:  ignored - all entries in this directory subtree are excluded",
+        ));
+
+    let logs_json_out = sloc_guard!()
+        .current_dir(fixture.path())
+        .args(["explain", "src/logs", "--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let logs_json: serde_json::Value = serde_json::from_slice(&logs_json_out).unwrap();
+    assert_eq!(logs_json["inventory"]["basis"], "all_entries_excluded");
+
+    // Parent src tallies only the physically empty dir, not the gitignored logs dir.
+    let src_json_out = sloc_guard!()
+        .current_dir(fixture.path())
+        .args(["explain", "src", "--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let src_json: serde_json::Value = serde_json::from_slice(&src_json_out).unwrap();
+    assert_eq!(src_json["inventory"]["counts"]["raw_dir_count"], 1);
+    assert_eq!(
+        src_json["inventory"]["counts"]["ignored_empty_dir_count"],
+        1
+    );
 }
 
 #[test]
@@ -348,6 +405,7 @@ fn explain_parent_directory_surfaces_ignored_empty_subdirs() {
         .clone();
     let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(json["inventory"]["basis"], "configured_scan");
+    assert_eq!(json["inventory"]["ignore_empty_dirs"], true);
     assert_eq!(json["inventory"]["counts"]["raw_dir_count"], 1);
     assert_eq!(json["inventory"]["counts"]["ignored_empty_dir_count"], 2);
 }
@@ -377,7 +435,7 @@ ignore_empty_dirs = false
         .clone();
     let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(json["inventory"]["basis"], "configured_scan");
-    assert_eq!(json["ignore_empty_dirs"], false);
+    assert_eq!(json["inventory"]["ignore_empty_dirs"], false);
     assert_eq!(json["inventory"]["counts"]["raw_file_count"], 0);
     assert_eq!(json["inventory"]["counts"]["raw_dir_count"], 0);
 }

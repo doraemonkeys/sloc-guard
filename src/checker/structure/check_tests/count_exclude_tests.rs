@@ -24,8 +24,15 @@ fn stats_with_children(files: &[&str], dirs: &[&str], depth: usize) -> DirStats 
 
 fn scanned_counts(explanation: &StructureExplanation) -> StructureCounts {
     match explanation.inventory {
-        DirInventory::ConfiguredScan { counts } => counts,
+        DirInventory::ConfiguredScan { counts, .. } => counts,
         other => panic!("expected scanned inventory, got {other:?}"),
+    }
+}
+
+const fn scanned_inventory(stats: &DirStats) -> DirInventorySource<'_> {
+    DirInventorySource::ConfiguredScan {
+        stats,
+        ignore_empty_dirs: true,
     }
 }
 
@@ -549,10 +556,7 @@ fn explain_reports_raw_and_effective_counts_with_per_pattern_hits() {
         2,
     );
 
-    let explanation = checker.explain(
-        &PathBuf::from("src/app"),
-        DirInventorySource::ConfiguredScan(&stats),
-    );
+    let explanation = checker.explain(&PathBuf::from("src/app"), scanned_inventory(&stats));
 
     let counts = scanned_counts(&explanation);
     assert_eq!(counts.raw_file_count, 3);
@@ -583,10 +587,7 @@ fn explain_attributes_child_to_every_matching_pattern() {
     let checker = StructureChecker::new(&config).unwrap();
     let stats = stats_with_children(&["README.md", "guide.md"], &[], 2);
 
-    let explanation = checker.explain(
-        &PathBuf::from("docs/site"),
-        DirInventorySource::ConfiguredScan(&stats),
-    );
+    let explanation = checker.explain(&PathBuf::from("docs/site"), scanned_inventory(&stats));
 
     assert_eq!(hits(&explanation, 0).files, vec!["README.md", "guide.md"]);
     assert_eq!(hits(&explanation, 1).files, vec!["README.md"]);
@@ -635,10 +636,7 @@ fn explain_outside_any_rule_lists_only_global_patterns() {
     let checker = StructureChecker::new(&config).unwrap();
     let stats = stats_with_children(&["site.gen", "index.md"], &[], 1);
 
-    let explanation = checker.explain(
-        &PathBuf::from("docs"),
-        DirInventorySource::ConfiguredScan(&stats),
-    );
+    let explanation = checker.explain(&PathBuf::from("docs"), scanned_inventory(&stats));
 
     assert_eq!(explanation.count_exclude.len(), 1);
     assert_eq!(
@@ -660,10 +658,7 @@ fn explain_path_qualified_pattern_reports_no_hits_elsewhere() {
     let checker = StructureChecker::new(&config).unwrap();
     let stats = stats_with_children(&["README.md"], &[], 1);
 
-    let explanation = checker.explain(
-        &PathBuf::from("src"),
-        DirInventorySource::ConfiguredScan(&stats),
-    );
+    let explanation = checker.explain(&PathBuf::from("src"), scanned_inventory(&stats));
 
     // An inventory exists, so the pattern reports empty hits (not absent).
     assert!(hits(&explanation, 0).files.is_empty());
@@ -672,7 +667,7 @@ fn explain_path_qualified_pattern_reports_no_hits_elsewhere() {
 }
 
 #[test]
-fn explain_no_visible_files_directory_reports_no_counts_and_no_hits() {
+fn explain_empty_and_all_entries_excluded_report_no_counts_and_no_hits() {
     let config = StructureConfig {
         max_files: Some(5),
         count_exclude: vec!["*.md".to_string()],
@@ -680,15 +675,20 @@ fn explain_no_visible_files_directory_reports_no_counts_and_no_hits() {
     };
     let checker = StructureChecker::new(&config).unwrap();
 
-    let explanation = checker.explain(&PathBuf::from("empty"), DirInventorySource::NoVisibleFiles);
+    let empty = checker.explain(&PathBuf::from("empty"), DirInventorySource::Empty);
+    assert_eq!(empty.inventory, DirInventory::Empty);
+    assert!(empty.count_exclude[0].hits.is_none());
 
-    assert_eq!(explanation.inventory, DirInventory::NoVisibleFiles);
-    assert!(explanation.ignore_empty_dirs);
-    assert!(explanation.count_exclude[0].hits.is_none());
+    let excluded = checker.explain(
+        &PathBuf::from("logs"),
+        DirInventorySource::AllEntriesExcluded,
+    );
+    assert_eq!(excluded.inventory, DirInventory::AllEntriesExcluded);
+    assert!(excluded.count_exclude[0].hits.is_none());
 }
 
 #[test]
-fn explain_configured_scan_propagates_ignored_empty_dir_count() {
+fn explain_configured_scan_propagates_ignored_empty_dir_count_and_regime() {
     let config = StructureConfig {
         max_dirs: Some(5),
         ..Default::default()
@@ -703,12 +703,24 @@ fn explain_configured_scan_propagates_ignored_empty_dir_count() {
 
     let explanation = checker.explain(
         &PathBuf::from("src"),
-        DirInventorySource::ConfiguredScan(&stats),
+        DirInventorySource::ConfiguredScan {
+            stats: &stats,
+            ignore_empty_dirs: true,
+        },
     );
-    let counts = scanned_counts(&explanation);
-    assert_eq!(counts.raw_dir_count, 1);
-    assert_eq!(counts.effective_dir_count, 1);
-    assert_eq!(counts.ignored_empty_dir_count, 3);
+    assert_eq!(
+        explanation.inventory,
+        DirInventory::ConfiguredScan {
+            counts: StructureCounts {
+                raw_file_count: 1,
+                raw_dir_count: 1,
+                effective_file_count: 1,
+                effective_dir_count: 1,
+                ignored_empty_dir_count: 3,
+            },
+            ignore_empty_dirs: true,
+        }
+    );
 }
 
 #[test]

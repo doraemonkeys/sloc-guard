@@ -337,7 +337,7 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
         && structure_checker.is_enabled()
     {
         // Use active directory entries collected during unified scan
-        let violations = structure_checker.check_scanned(&scan_result.directories);
+        let violations = structure_checker.check(scan_result.active_dirs());
         let structure_results: Vec<_> = violations
             .iter()
             .map(structure_violation_to_check_result)
@@ -354,7 +354,7 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
     }
 
     if !skip_structure_checks && let Some(ref scan_result) = scan_result {
-        print_ignored_empty_dirs_notice(scan_result, config, cli);
+        print_ignored_dirs_notice(scan_result, config, args, cli);
     }
 
     // 6. Save cache if not disabled (errors are non-critical)
@@ -447,28 +447,117 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
     Ok(exit_code)
 }
 
-/// Emit a verbose stderr notice when empty directories were ignored during structure checks.
-fn print_ignored_empty_dirs_notice(
-    scan_result: &ScanResult,
-    config: &crate::config::Config,
-    cli: &Cli,
-) {
-    if cli.quiet || cli.verbose == 0 || !config.structure.is_enabled() {
-        return;
-    }
-    let ignored = scan_result.ignored_empty_dir_count();
-    if ignored == 0 {
-        return;
-    }
-    let noun = if ignored == 1 {
+const EMPTY_DIRS_SUGGESTION: &str =
+    "Set `ignore_empty_dirs = false` under `[structure]` to check empty directories";
+
+#[derive(Debug, Clone, Copy)]
+pub struct IgnoredDirsNoticeInput {
+    pub has_active_dirs: bool,
+    pub ignored_empty: usize,
+    pub excluded_only: usize,
+    pub quiet: bool,
+    pub verbose: u8,
+    pub human_text: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IgnoredDirsNotice {
+    pub message: String,
+    pub suggestion: Option<&'static str>,
+}
+
+const fn dir_noun(count: usize) -> &'static str {
+    if count == 1 {
         "directory"
     } else {
         "directories"
-    };
-    let color_mode = color_choice_to_mode(cli.color);
-    ErrorOutput::new(color_mode).print_info_with_detail(
-        &format!("Ignored {ignored} {noun} with no visible files."),
-        None,
-        Some("Set `ignore_empty_dirs = false` under `[structure]` to include empty directories"),
+    }
+}
+
+/// Decide whether to emit a stderr notice about ignored empty or excluded-only directories.
+///
+/// High-frequency runs on populated repositories stay silent unless `-v` is passed.
+/// When every scanned directory was physically empty (zero active directories left to check),
+/// text output announces the skip even without `-v` so ad-hoc checks on empty directory trees
+/// do not silently look like passing structure rules.
+#[must_use]
+pub fn select_ignored_dirs_notice(
+    structure_enabled: bool,
+    input: IgnoredDirsNoticeInput,
+) -> Option<IgnoredDirsNotice> {
+    if input.quiet || !structure_enabled {
+        return None;
+    }
+
+    if !input.has_active_dirs && input.ignored_empty > 0 && (input.human_text || input.verbose > 0)
+    {
+        let message = if input.ignored_empty == 1 {
+            "The scanned directory is empty and was ignored; no structure checks were evaluated."
+                .to_string()
+        } else {
+            format!(
+                "All {} scanned directories are empty and were ignored; no structure checks were evaluated.",
+                input.ignored_empty
+            )
+        };
+        return Some(IgnoredDirsNotice {
+            message,
+            suggestion: Some(EMPTY_DIRS_SUGGESTION),
+        });
+    }
+
+    if input.verbose == 0 {
+        return None;
+    }
+
+    match (input.ignored_empty, input.excluded_only) {
+        (0, 0) => None,
+        (empty, 0) => Some(IgnoredDirsNotice {
+            message: format!("Ignored {empty} empty {}.", dir_noun(empty)),
+            suggestion: Some(EMPTY_DIRS_SUGGESTION),
+        }),
+        (0, excluded) => Some(IgnoredDirsNotice {
+            message: format!(
+                "Skipped {excluded} {} whose entries are all excluded.",
+                dir_noun(excluded)
+            ),
+            suggestion: None,
+        }),
+        (empty, excluded) => Some(IgnoredDirsNotice {
+            message: format!(
+                "Ignored {empty} empty {} and skipped {excluded} {} whose entries are all excluded.",
+                dir_noun(empty),
+                dir_noun(excluded)
+            ),
+            suggestion: Some(EMPTY_DIRS_SUGGESTION),
+        }),
+    }
+}
+
+/// Emit a stderr notice when empty or excluded-only directories were omitted during structure checks.
+fn print_ignored_dirs_notice(
+    scan_result: &ScanResult,
+    config: &crate::config::Config,
+    args: &CheckArgs,
+    cli: &Cli,
+) {
+    let notice = select_ignored_dirs_notice(
+        config.structure.is_enabled(),
+        IgnoredDirsNoticeInput {
+            has_active_dirs: scan_result.has_active_dirs(),
+            ignored_empty: scan_result.total_ignored_empty_dirs(),
+            excluded_only: scan_result.total_excluded_only_dirs(),
+            quiet: cli.quiet,
+            verbose: cli.verbose,
+            human_text: args.format == OutputFormat::Text,
+        },
     );
+    if let Some(notice) = notice {
+        let color_mode = color_choice_to_mode(cli.color);
+        ErrorOutput::new(color_mode).print_info_with_detail(
+            &notice.message,
+            None,
+            notice.suggestion,
+        );
+    }
 }

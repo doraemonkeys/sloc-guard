@@ -16,8 +16,8 @@ pub struct DirStats {
     pub files: Vec<OsString>,
     /// Names of immediate child directories retained for structure checks.
     pub dirs: Vec<OsString>,
-    /// Count of immediate child directories omitted from `dirs` because their
-    /// subtrees contained no visible files (when `ignore_empty_dirs` is enabled).
+    /// Count of immediate physically empty child directories omitted from `dirs`
+    /// when `ignore_empty_dirs` is enabled.
     pub ignored_empty_dirs: usize,
     /// Depth relative to scan root (root = 0).
     pub depth: usize,

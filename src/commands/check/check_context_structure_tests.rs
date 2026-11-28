@@ -301,3 +301,169 @@ fn run_check_with_cli_max_dirs_overrides_config() {
     assert!(result.is_ok());
     assert_eq!(result.unwrap(), EXIT_THRESHOLD_EXCEEDED);
 }
+
+// =============================================================================
+// Ignored Empty / Excluded-Only Directory Notice Selection Tests
+// =============================================================================
+
+#[test]
+fn notice_is_suppressed_when_quiet_or_structure_disabled() {
+    let base = IgnoredDirsNoticeInput {
+        has_active_dirs: false,
+        ignored_empty: 3,
+        excluded_only: 1,
+        quiet: false,
+        verbose: 1,
+        human_text: true,
+    };
+
+    assert_eq!(
+        select_ignored_dirs_notice(
+            true,
+            IgnoredDirsNoticeInput {
+                quiet: true,
+                ..base
+            }
+        ),
+        None
+    );
+    assert_eq!(select_ignored_dirs_notice(false, base), None);
+}
+
+#[test]
+fn notice_stays_silent_on_populated_repo_without_verbose() {
+    let notice = select_ignored_dirs_notice(
+        true,
+        IgnoredDirsNoticeInput {
+            has_active_dirs: true,
+            ignored_empty: 5,
+            excluded_only: 2,
+            quiet: false,
+            verbose: 0,
+            human_text: true,
+        },
+    );
+    assert_eq!(notice, None);
+}
+
+#[test]
+fn notice_announces_all_empty_scan_in_text_mode_without_verbose() {
+    let single = select_ignored_dirs_notice(
+        true,
+        IgnoredDirsNoticeInput {
+            has_active_dirs: false,
+            ignored_empty: 1,
+            excluded_only: 0,
+            quiet: false,
+            verbose: 0,
+            human_text: true,
+        },
+    )
+    .expect("single empty scanned dir should emit notice in text mode");
+    assert!(single.message.contains("The scanned directory is empty"));
+    assert!(single.suggestion.is_some());
+
+    let plural = select_ignored_dirs_notice(
+        true,
+        IgnoredDirsNoticeInput {
+            has_active_dirs: false,
+            ignored_empty: 4,
+            excluded_only: 0,
+            quiet: false,
+            verbose: 0,
+            human_text: true,
+        },
+    )
+    .expect("multiple empty scanned dirs should emit notice in text mode");
+    assert!(
+        plural
+            .message
+            .contains("All 4 scanned directories are empty")
+    );
+    assert!(plural.suggestion.is_some());
+
+    // Structured formats stay silent unless -v is requested.
+    assert_eq!(
+        select_ignored_dirs_notice(
+            true,
+            IgnoredDirsNoticeInput {
+                has_active_dirs: false,
+                ignored_empty: 4,
+                excluded_only: 0,
+                quiet: false,
+                verbose: 0,
+                human_text: false,
+            },
+        ),
+        None
+    );
+    assert!(
+        select_ignored_dirs_notice(
+            true,
+            IgnoredDirsNoticeInput {
+                has_active_dirs: false,
+                ignored_empty: 4,
+                excluded_only: 0,
+                quiet: false,
+                verbose: 1,
+                human_text: false,
+            },
+        )
+        .is_some()
+    );
+}
+
+#[test]
+fn verbose_notice_distinguishes_empty_and_excluded_only_dirs() {
+    let base = IgnoredDirsNoticeInput {
+        has_active_dirs: true,
+        ignored_empty: 0,
+        excluded_only: 0,
+        quiet: false,
+        verbose: 1,
+        human_text: true,
+    };
+
+    assert_eq!(select_ignored_dirs_notice(true, base), None);
+
+    let empty_only = select_ignored_dirs_notice(
+        true,
+        IgnoredDirsNoticeInput {
+            ignored_empty: 2,
+            ..base
+        },
+    )
+    .unwrap();
+    assert_eq!(empty_only.message, "Ignored 2 empty directories.");
+    assert!(empty_only.suggestion.is_some());
+
+    let excluded_only = select_ignored_dirs_notice(
+        true,
+        IgnoredDirsNoticeInput {
+            excluded_only: 1,
+            ..base
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        excluded_only.message,
+        "Skipped 1 directory whose entries are all excluded."
+    );
+    // Excluded-only dirs are unaffected by ignore_empty_dirs, so no misleading opt-out hint.
+    assert_eq!(excluded_only.suggestion, None);
+
+    let both = select_ignored_dirs_notice(
+        true,
+        IgnoredDirsNoticeInput {
+            ignored_empty: 1,
+            excluded_only: 2,
+            ..base
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        both.message,
+        "Ignored 1 empty directory and skipped 2 directories whose entries are all excluded."
+    );
+    assert!(both.suggestion.is_some());
+}

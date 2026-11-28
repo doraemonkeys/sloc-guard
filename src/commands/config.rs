@@ -228,12 +228,7 @@ pub(crate) fn format_config_text(config: &Config) -> String {
 fn format_structure_config_text(structure: &crate::config::StructureConfig, output: &mut String) {
     use std::fmt::Write;
 
-    if structure.max_files.is_none()
-        && structure.max_dirs.is_none()
-        && structure.max_depth.is_none()
-        && structure.rules.is_empty()
-        && structure.ignore_empty_dirs
-    {
+    if !structure.is_enabled() {
         return;
     }
 
@@ -250,9 +245,11 @@ fn format_structure_config_text(structure: &crate::config::StructureConfig, outp
     if let Some(warn_threshold) = structure.warn_threshold {
         let _ = writeln!(output, "  warn_threshold = {warn_threshold}");
     }
-    if !structure.ignore_empty_dirs {
-        output.push_str("  ignore_empty_dirs = false\n");
-    }
+    let _ = writeln!(
+        output,
+        "  ignore_empty_dirs = {}",
+        structure.ignore_empty_dirs
+    );
 }
 
 #[cfg(test)]

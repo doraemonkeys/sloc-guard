@@ -625,10 +625,12 @@ pub struct StructureConfig {
     #[serde(default)]
     pub warn_dirs_threshold: Option<f64>,
 
-    /// Ignore directories whose subtrees contain no visible (non-excluded) files
-    /// when evaluating structure limits and directory allow/deny policies.
-    /// Default: `true` (matches Git semantics; add `.gitkeep` to track an empty dir).
-    /// Set to `false` to enforce structure rules on empty directories as well.
+    /// Ignore physically empty directories (and nested chains of physically empty
+    /// directories) when evaluating structure limits and directory allow/deny
+    /// policies. Default: `true` (add `.gitkeep` to track an intentional empty
+    /// directory, or set `false` to check physically empty directories).
+    /// Directories whose contents are all excluded by `.gitignore`,
+    /// `scanner.exclude`, or no-follow symlink handling are always omitted.
     #[serde(default = "default_true")]
     pub ignore_empty_dirs: bool,
 

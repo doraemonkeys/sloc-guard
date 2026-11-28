@@ -20,7 +20,7 @@ Rust CLI tool | Clap v4 | TOML config | Exit: 0=pass, 1=threshold exceeded, 2=co
 | `config/*` | `Config` (scanner/content/structure/check separation), `ContentConfig`, `StructureConfig`, `TrendConfig`, `CheckConfig`; loader discovers the nearest ancestor config up to the Git boundary and reports `ConfigOrigin`; `extends` inheritance (local/remote/preset); presets module (rust-strict, node-strict, python-strict, monorepo-base); remote fetching with `FetchPolicy` (Normal: 1h TTL, Offline: ignore TTL, ForceRefresh: skip cache), cache in state directory, `extends_sha256` hash verification; `expires.rs`: date parsing/validation |
 | `language/registry` | `LanguageRegistry`, `Language`, `CommentSyntax` - predefined + custom via [languages.<name>] config |
 | `counter/*` | `CommentDetector`, `SlocCounter` → `CountResult{Stats, IgnoredFile}`, inline ignore directives |
-| `scanner/*` | `FileScanner` trait (`scan()`, `scan_with_structure()`); `ScanResult`, `AllowlistRule`, `StructureScanConfig`; `directory.rs`: `DirectoryScanner` (walkdir + optional .gitignore via `ignore` crate); `composite.rs`: `CompositeScanner` (gitignore-aware/regular fallback), `scan_files()`; `filter.rs`: `GlobFilter` |
+| `scanner/*` | `FileScanner` trait (`scan()`, `scan_with_structure()`); `ScanResult`, `ScannedDir`, `AllowlistRule`, `StructureScanConfig`; `directory.rs`: `DirectoryScanner` (walkdir + optional .gitignore via `ignore` crate); `structure_scan.rs`: `StructureScanState` (inventory, deferred allow/deny checks, O(D) empty/excluded-only classification); `composite.rs`: `CompositeScanner` (gitignore-aware/regular fallback), `scan_files()`; `filter.rs`: `GlobFilter` |
 | `checker/*` | `Checker` trait; `result.rs`: `CheckResult` enum; `threshold.rs`: `ThresholdChecker` with pre-indexed extension lookup; `explain.rs`: `ContentExplanation`, `StructureExplanation` for rule chain debugging; `structure/`: `StructureChecker` (split into `builder.rs`, `compiled_rules.rs`, `validation.rs`, `violation.rs`) |
 | `git/diff` | `GitDiff` - gix-based diff between committed trees (`--diff ref` or `--diff base..target` for explicit range) and staged files detection (`--staged` mode); `GitContext` - current commit hash and branch for trend entries |
 | `baseline`/`cache` | `Baseline` (Content/Structure entries), `Cache` (mtime+size validation, file locking for concurrent access) |
@@ -83,9 +83,9 @@ CountExcludeSource::Global | Rule { index, scope }
 CountExcludePattern { pattern, source, hits: Option<CountExcludeHits> }
 CountExcludeHits { files, dirs }
 StructureCounts { raw_file_count, raw_dir_count, effective_file_count, effective_dir_count, ignored_empty_dir_count }
-DirInventorySource::ConfiguredScan(&DirStats) | NoVisibleFiles | ExcludedFromScan | NotScanned   // explain input
-DirInventory::ConfiguredScan { counts } | NoVisibleFiles | ExcludedFromScan | NotScanned         // explain output; JSON "basis" tag
-StructureExplanation { path, matched_rule, effective_max_files, effective_max_dirs, effective_max_depth, warn_threshold, ignore_empty_dirs, count_exclude, inventory, rule_chain }
+DirInventorySource::ConfiguredScan { stats, ignore_empty_dirs } | Empty | AllEntriesExcluded | ExcludedFromScan | NotScanned   // explain input
+DirInventory::ConfiguredScan { counts, ignore_empty_dirs } | Empty | AllEntriesExcluded | ExcludedFromScan | NotScanned         // explain output; JSON "basis" tag
+StructureExplanation { path, matched_rule, effective_max_files, effective_max_dirs, effective_max_depth, warn_threshold, count_exclude, inventory, rule_chain }
 
 // Config Error Types
 ConfigSource::File { path } | Remote { url } | Preset { name }
@@ -134,7 +134,7 @@ FunctionParser: Rust, Go, Python, JS/TS, C/C++
 FileReader trait { read(), metadata() }
 RealFileReader
 FileScanner trait { scan(), scan_all(), scan_with_structure(), scan_all_with_structure() }
-ScannedDir::Active(DirStats) | NoVisibleFiles
+ScannedDir::Active(DirStats) | Empty | AllEntriesExcluded
 ScanResult { files, directories: HashMap<PathBuf, ScannedDir>, allowlist_violations }
 StructureScanConfig { scanner_exclude, scanner_exclude_dir_names (legacy name; complete terminal-`/**` directory-prefix globs), ignore_empty_dirs, allowlist_rules, global_allow_*, global_deny_* }
 AllowlistRule { scope, allow_extensions, allow_patterns, allow_files, allow_dirs, deny_extensions, deny_patterns, deny_files, deny_dirs, naming_pattern_str }
@@ -179,7 +179,7 @@ CLI args → load_config() → [if --extends-policy=offline] use cache only, err
 → [if --baseline] load_baseline() | [if --diff] filter changed files
 → get_skip_settings_for_path() → per-file skip_comments/skip_blank
 → process_file_with_cache(ctx.file_reader) → ThresholdChecker::check() → CheckResult (parallel)
-→ [if !--files] StructureChecker::check_scanned(directories) → StructureViolation (uses pre-collected stats, no traversal)
+→ [if !--files] StructureChecker::check(scan_result.active_dirs()) → StructureViolation (uses pre-collected stats, no traversal)
 → merge allowlist_violations from ScanResult
 → [if baseline] mark Grandfathered | [if --update-baseline] save violations to baseline
 → [if --suggest] generate_split_suggestions()

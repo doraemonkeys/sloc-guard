@@ -3,6 +3,7 @@ mod composite;
 mod directory;
 mod filter;
 mod structure_config;
+mod structure_scan;
 
 pub use allowlist::{AllowlistRule, AllowlistRuleBuilder};
 pub use composite::{CompositeScanner, scan_files, scan_files_with_project_paths};
@@ -21,19 +22,23 @@ use crate::error::Result;
 use crate::project::{ProjectPaths, UNROOTED_PROJECT_PATHS};
 
 /// Outcome for a directory reached during structure-aware scanning
-/// (not pruned by `scanner.exclude`, `.gitignore`, or symlink handling).
+/// (not pruned itself by `scanner.exclude`, `.gitignore`, or symlink handling).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScannedDir {
     /// Directory is evaluated by structure checks.
     ///
-    /// When `ignore_empty_dirs` is enabled, only directories whose subtrees
-    /// contain at least one visible file reach this state; any immediate child
-    /// directories omitted as empty are tallied in `DirStats::ignored_empty_dirs`.
+    /// When `ignore_empty_dirs` is enabled, any immediate physically empty child
+    /// directories omitted from `DirStats::dirs` are tallied in
+    /// `DirStats::ignored_empty_dirs`.
     Active(DirStats),
-    /// Directory was reached by the scan, but its subtree contained no visible
-    /// files (physically empty, symlink-only, or all files excluded by `.gitignore`
-    /// / `scanner.exclude`), so structure checks ignore it.
-    NoVisibleFiles,
+    /// Directory subtree is physically empty (no entries on disk, or only
+    /// physically empty subdirectories) and was omitted because
+    /// `structure.ignore_empty_dirs` is enabled.
+    Empty,
+    /// Directory subtree contains physical entries on disk, but every entry was
+    /// filtered out by `.gitignore`, `scanner.exclude`, or no-follow symlink
+    /// handling. Always omitted regardless of `ignore_empty_dirs`.
+    AllEntriesExcluded,
 }
 
 impl ScannedDir {
@@ -42,14 +47,20 @@ impl ScannedDir {
     pub const fn stats(&self) -> Option<&DirStats> {
         match self {
             Self::Active(stats) => Some(stats),
-            Self::NoVisibleFiles => None,
+            Self::Empty | Self::AllEntriesExcluded => None,
         }
     }
 
-    /// Return `true` if this directory was ignored because its subtree has no visible files.
+    /// Return `true` if this directory was ignored because its subtree is physically empty.
     #[must_use]
-    pub const fn is_no_visible_files(&self) -> bool {
-        matches!(self, Self::NoVisibleFiles)
+    pub const fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    /// Return `true` if this directory was skipped because all of its entries were excluded.
+    #[must_use]
+    pub const fn is_all_entries_excluded(&self) -> bool {
+        matches!(self, Self::AllEntriesExcluded)
     }
 }
 
@@ -60,26 +71,40 @@ pub struct ScanResult {
     pub files: Vec<PathBuf>,
     /// Directories reached by the scan, keyed by path.
     ///
-    /// Storing active and ignored-empty directories in a single map makes
-    /// overlapping membership unrepresentable at the type level.
+    /// Storing active, physically empty, and filter-emptied directories in a
+    /// single map makes overlapping membership unrepresentable at the type level.
     pub directories: HashMap<PathBuf, ScannedDir>,
     /// Allowlist violations detected during scanning.
     pub allowlist_violations: Vec<StructureViolation>,
 }
 
 impl ScanResult {
-    /// Look up active directory stats for `path`, if it survived empty-directory pruning.
+    /// Look up active directory stats for `path`, if it survived pruning.
     #[must_use]
     pub fn dir_stats(&self, path: &Path) -> Option<&DirStats> {
         self.directories.get(path).and_then(ScannedDir::stats)
     }
 
-    /// Return `true` if `path` was reached by the scan but ignored as having no visible files.
+    /// Return `true` if `path` was reached by the scan and ignored as physically empty.
     #[must_use]
-    pub fn has_no_visible_files(&self, path: &Path) -> bool {
+    pub fn is_empty_dir(&self, path: &Path) -> bool {
+        self.directories.get(path).is_some_and(ScannedDir::is_empty)
+    }
+
+    /// Return `true` if `path` was reached by the scan but all of its entries were excluded.
+    #[must_use]
+    pub fn has_all_entries_excluded(&self, path: &Path) -> bool {
         self.directories
             .get(path)
-            .is_some_and(ScannedDir::is_no_visible_files)
+            .is_some_and(ScannedDir::is_all_entries_excluded)
+    }
+
+    /// Return `true` if at least one active directory survived scanning.
+    #[must_use]
+    pub fn has_active_dirs(&self) -> bool {
+        self.directories
+            .values()
+            .any(|dir| matches!(dir, ScannedDir::Active(_)))
     }
 
     /// Iterate over all active (non-ignored) directories and their stats.
@@ -89,20 +114,32 @@ impl ScanResult {
             .filter_map(|(path, dir)| dir.stats().map(|stats| (path, stats)))
     }
 
-    /// Count directories reached by the scan that were ignored because their subtrees
-    /// contained no visible files.
+    /// Count all physically empty directories across the scanned tree that were ignored.
+    ///
+    /// Unlike `DirStats::ignored_empty_dirs` (which tallies immediate children of one
+    /// active directory), this counts every `ScannedDir::Empty` node in the scan result.
     #[must_use]
-    pub fn ignored_empty_dir_count(&self) -> usize {
+    pub fn total_ignored_empty_dirs(&self) -> usize {
         self.directories
             .values()
-            .filter(|dir| dir.is_no_visible_files())
+            .filter(|dir| dir.is_empty())
             .count()
     }
 
-    /// Insert a directory outcome, preserving `Active` if either scan saw visible files.
+    /// Count all directories across the scanned tree whose entries were all excluded.
+    #[must_use]
+    pub fn total_excluded_only_dirs(&self) -> usize {
+        self.directories
+            .values()
+            .filter(|dir| dir.is_all_entries_excluded())
+            .count()
+    }
+
+    /// Insert a directory outcome with precedence `Active` > `AllEntriesExcluded` > `Empty`.
     fn insert_directory(target: &mut HashMap<PathBuf, ScannedDir>, path: PathBuf, dir: ScannedDir) {
         match (target.get(&path), &dir) {
-            (Some(ScannedDir::Active(_)), ScannedDir::NoVisibleFiles) => {}
+            (Some(ScannedDir::Active(_)), ScannedDir::Empty | ScannedDir::AllEntriesExcluded)
+            | (Some(ScannedDir::AllEntriesExcluded), ScannedDir::Empty) => {}
             _ => {
                 target.insert(path, dir);
             }

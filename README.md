@@ -120,7 +120,7 @@ max_depth = 8                                # Max nesting depth
 warn_threshold = 0.8                         # Warn at 80% of limits
 warn_files_at = 25                           # Absolute threshold (takes precedence)
 warn_dirs_at = 8                             # Absolute threshold (takes precedence)
-ignore_empty_dirs = true                     # Ignore dirs with no visible files (default: true)
+ignore_empty_dirs = true                     # Ignore physically empty dirs (default: true)
 count_exclude = ["*.md", ".gitkeep"]         # Don't count these toward limits (path-qualified
                                              # globs like "web/**/*_test.go" also work)
 deny_extensions = [".exe", ".dll", ".bak"]   # Forbidden file types
@@ -213,7 +213,7 @@ Rules follow **last match wins**. Rule-level `count_exclude`:
 - Excluded entries are only exempt from counting — allowlist/deny/naming checks still apply.
 - No rule needed for simple cases: global `count_exclude` accepts path-qualified globs like `web/**/*_test.go`.
 
-Directories with no visible files (physically empty, nested empty trees, or all files filtered out by `.gitignore` / `scanner.exclude`) are ignored by structure checks by default (`structure.ignore_empty_dirs = true`). Add a `.gitkeep` file to track an intentional empty directory, or set `ignore_empty_dirs = false` to enforce structure rules on empty directories too.
+Physically empty directories (and nested empty trees) are ignored by structure checks by default (`structure.ignore_empty_dirs = true`); add a `.gitkeep` file to keep an intentional empty directory, or set `ignore_empty_dirs = false` to check physically empty directories too. Directories whose entries are all excluded by `.gitignore`, `scanner.exclude`, or symlink handling are always omitted.
 
 Run `sloc-guard explain <dir>` to see the winning rule, raw vs effective counts, ignored empty subdirectories, and which children each pattern excludes. Counts come from a scan under the configured excludes, gitignore, and `ignore_empty_dirs` setting — the same roster `check` counts — though check-time CLI flags such as `--exclude` are not visible to `explain`.
 

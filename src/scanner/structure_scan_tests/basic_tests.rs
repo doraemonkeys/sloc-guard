@@ -162,7 +162,8 @@ fn scan_with_structure_empty_directory_is_ignored() {
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
     assert!(result.dir_stats(&empty_dir).is_none());
-    assert!(result.has_no_visible_files(&empty_dir));
+    assert!(result.is_empty_dir(&empty_dir));
+    assert!(!result.has_all_entries_excluded(&empty_dir));
 }
 
 #[test]
@@ -294,7 +295,7 @@ fn count_excluded_file_is_exempt_from_quota_but_not_from_policy() {
         ..Default::default()
     };
     let checker = crate::checker::StructureChecker::new(&structure_config).unwrap();
-    let violations = checker.check_scanned(&result.directories);
+    let violations = checker.check(result.active_dirs());
     assert!(violations.is_empty());
 }
 

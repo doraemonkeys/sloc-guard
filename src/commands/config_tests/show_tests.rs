@@ -177,21 +177,38 @@ fn format_config_text_omits_empty_stats_report() {
 }
 
 #[test]
-fn format_config_text_shows_ignore_empty_dirs_when_disabled() {
+fn format_config_text_shows_ignore_empty_dirs_when_structure_enabled() {
     let mut config = Config::default();
     assert!(config.structure.ignore_empty_dirs);
-    assert!(!format_config_text(&config).contains("ignore_empty_dirs"));
+    assert!(!format_config_text(&config).contains("[structure]"));
 
+    // Setting ignore_empty_dirs alone does not enable structure checking, so the section stays hidden.
+    config.structure.ignore_empty_dirs = false;
+    assert!(!config.structure.is_enabled());
+    assert!(!format_config_text(&config).contains("[structure]"));
+
+    // Once structure checking is enabled, ignore_empty_dirs is surfaced explicitly in both states.
+    config.structure.ignore_empty_dirs = true;
     config.structure.max_files = Some(20);
     config.structure.max_dirs = Some(10);
     config.structure.max_depth = Some(4);
     config.structure.warn_threshold = Some(0.8);
+    let enabled_default = format_config_text(&config);
+    assert!(enabled_default.contains("[structure]"));
+    assert!(enabled_default.contains("max_files = 20"));
+    assert!(enabled_default.contains("max_dirs = 10"));
+    assert!(enabled_default.contains("max_depth = 4"));
+    assert!(enabled_default.contains("warn_threshold = 0.8"));
+    assert!(enabled_default.contains("ignore_empty_dirs = true"));
+
     config.structure.ignore_empty_dirs = false;
-    let output = format_config_text(&config);
-    assert!(output.contains("[structure]"));
-    assert!(output.contains("max_files = 20"));
-    assert!(output.contains("max_dirs = 10"));
-    assert!(output.contains("max_depth = 4"));
-    assert!(output.contains("warn_threshold = 0.8"));
-    assert!(output.contains("ignore_empty_dirs = false"));
+    let enabled_false = format_config_text(&config);
+    assert!(enabled_false.contains("ignore_empty_dirs = false"));
+
+    // Deny-only structure config also counts as enabled and surfaces the section.
+    let mut deny_only = Config::default();
+    deny_only.structure.deny_dirs = vec!["tmp".to_string()];
+    let deny_output = format_config_text(&deny_only);
+    assert!(deny_output.contains("[structure]"));
+    assert!(deny_output.contains("ignore_empty_dirs = true"));
 }
