@@ -97,6 +97,7 @@ impl CheckArgsBuilder {
             max_files: None,
             max_dirs: None,
             max_depth: None,
+            check_empty_dirs: false,
             report_json: None,
             write_sarif: None,
             sarif_min_level: None,

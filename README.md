@@ -213,7 +213,7 @@ Rules follow **last match wins**. Rule-level `count_exclude`:
 - Excluded entries are only exempt from counting — allowlist/deny/naming checks still apply.
 - No rule needed for simple cases: global `count_exclude` accepts path-qualified globs like `web/**/*_test.go`.
 
-Physically empty directories (and nested empty trees) are ignored by structure checks by default (`structure.ignore_empty_dirs = true`); add a `.gitkeep` file to keep an intentional empty directory, or set `ignore_empty_dirs = false` to check physically empty directories too. Directories whose entries are all excluded by `.gitignore`, `scanner.exclude`, or symlink handling are always omitted.
+Physically empty directories (and nested empty trees) are ignored by structure checks by default (`structure.ignore_empty_dirs = true`); add a `.gitkeep` file to keep an intentional empty directory, pass `--check-empty-dirs`, or set `ignore_empty_dirs = false` to check physically empty directories too. Directories whose entries are all excluded by `.gitignore`, `scanner.exclude`, or symlink handling are always omitted.
 
 Run `sloc-guard explain <dir>` to see the winning rule, raw vs effective counts, ignored empty subdirectories, and which children each pattern excludes. Counts come from a scan under the configured excludes, gitignore, and `ignore_empty_dirs` setting — the same roster `check` counts — though check-time CLI flags such as `--exclude` are not visible to `explain`.
 

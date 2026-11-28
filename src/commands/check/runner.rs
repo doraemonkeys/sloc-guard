@@ -447,8 +447,27 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
     Ok(exit_code)
 }
 
-const EMPTY_DIRS_SUGGESTION: &str =
-    "Set `ignore_empty_dirs = false` under `[structure]` to check empty directories";
+const EMPTY_DIRS_SUGGESTION: &str = "Pass `--check-empty-dirs` or set `ignore_empty_dirs = false` under `[structure]` to check empty directories";
+const EMPTY_DIRS_NO_CONFIG_SUGGESTION: &str =
+    "Pass `--check-empty-dirs` to check empty directories";
+
+/// Which actionable opt-out hint to display when empty directories are ignored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmptyDirsHintMode {
+    /// Configuration files are in play; suggest both CLI and TOML options.
+    CliOrConfig,
+    /// Running with `--no-config`; only the CLI flag is actionable.
+    CliOnly,
+}
+
+impl EmptyDirsHintMode {
+    const fn suggestion(self) -> &'static str {
+        match self {
+            Self::CliOrConfig => EMPTY_DIRS_SUGGESTION,
+            Self::CliOnly => EMPTY_DIRS_NO_CONFIG_SUGGESTION,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct IgnoredDirsNoticeInput {
@@ -458,6 +477,7 @@ pub struct IgnoredDirsNoticeInput {
     pub quiet: bool,
     pub verbose: u8,
     pub human_text: bool,
+    pub hint_mode: EmptyDirsHintMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -489,6 +509,8 @@ pub fn select_ignored_dirs_notice(
         return None;
     }
 
+    let empty_suggestion = input.hint_mode.suggestion();
+
     if !input.has_active_dirs && input.ignored_empty > 0 && (input.human_text || input.verbose > 0)
     {
         let message = if input.ignored_empty == 1 {
@@ -502,7 +524,7 @@ pub fn select_ignored_dirs_notice(
         };
         return Some(IgnoredDirsNotice {
             message,
-            suggestion: Some(EMPTY_DIRS_SUGGESTION),
+            suggestion: Some(empty_suggestion),
         });
     }
 
@@ -514,7 +536,7 @@ pub fn select_ignored_dirs_notice(
         (0, 0) => None,
         (empty, 0) => Some(IgnoredDirsNotice {
             message: format!("Ignored {empty} empty {}.", dir_noun(empty)),
-            suggestion: Some(EMPTY_DIRS_SUGGESTION),
+            suggestion: Some(empty_suggestion),
         }),
         (0, excluded) => Some(IgnoredDirsNotice {
             message: format!(
@@ -529,7 +551,7 @@ pub fn select_ignored_dirs_notice(
                 dir_noun(empty),
                 dir_noun(excluded)
             ),
-            suggestion: Some(EMPTY_DIRS_SUGGESTION),
+            suggestion: Some(empty_suggestion),
         }),
     }
 }
@@ -541,6 +563,11 @@ fn print_ignored_dirs_notice(
     args: &CheckArgs,
     cli: &Cli,
 ) {
+    let hint_mode = if cli.no_config {
+        EmptyDirsHintMode::CliOnly
+    } else {
+        EmptyDirsHintMode::CliOrConfig
+    };
     let notice = select_ignored_dirs_notice(
         config.structure.is_enabled(),
         IgnoredDirsNoticeInput {
@@ -550,6 +577,7 @@ fn print_ignored_dirs_notice(
             quiet: cli.quiet,
             verbose: cli.verbose,
             human_text: args.format == OutputFormat::Text,
+            hint_mode,
         },
     );
     if let Some(notice) = notice {

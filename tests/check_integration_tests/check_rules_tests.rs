@@ -199,8 +199,48 @@ max_dirs = 5
         .assert()
         .success()
         .stderr(predicate::str::contains("Ignored 1 empty directory."))
+        .stderr(predicate::str::contains("--check-empty-dirs"))
         .stderr(predicate::str::contains("ignore_empty_dirs = false"));
 
+    // Passing --check-empty-dirs overrides the config's default ignore_empty_dirs = true.
+    fixture.create_config(
+        r#"
+version = "2"
+
+[scanner]
+gitignore = true
+exclude = []
+
+[content]
+extensions = ["rs"]
+max_lines = 100
+
+[structure]
+max_dirs = 0
+"#,
+    );
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args(["check", "src", "--no-sloc-cache", "--check-empty-dirs"])
+        .assert()
+        .code(1);
+
+    fixture.create_config(
+        r#"
+version = "2"
+
+[scanner]
+gitignore = true
+exclude = []
+
+[content]
+extensions = ["rs"]
+max_lines = 100
+
+[structure]
+max_dirs = 5
+"#,
+    );
     fixture.create_dir("src/empty_two");
     fixture.create_file("src/logs/debug.log", "ignored\n");
 
@@ -221,7 +261,8 @@ fn check_all_empty_dirs_emits_notice_without_verbose_in_text_mode() {
     fixture.create_dir("tmp/b");
     fixture.create_dir("tmp/c");
 
-    // Ad-hoc CLI structure check on a purely empty directory tree explains why nothing failed.
+    // Ad-hoc --no-config CLI structure check on a purely empty directory tree explains why nothing
+    // failed and suggests only the actionable --check-empty-dirs flag (not TOML config).
     sloc_guard!()
         .current_dir(fixture.path())
         .args([
@@ -237,7 +278,24 @@ fn check_all_empty_dirs_emits_notice_without_verbose_in_text_mode() {
         .stderr(predicate::str::contains(
             "All 4 scanned directories are empty and were ignored; no structure checks were evaluated.",
         ))
-        .stderr(predicate::str::contains("ignore_empty_dirs = false"));
+        .stderr(predicate::str::contains("--check-empty-dirs"))
+        .stderr(predicate::str::contains("ignore_empty_dirs = false").not());
+
+    // Passing --check-empty-dirs under --no-config enforces --max-dirs on the empty directory tree.
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args([
+            "check",
+            "tmp",
+            "--no-config",
+            "--no-sloc-cache",
+            "--max-dirs",
+            "2",
+            "--check-empty-dirs",
+        ])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("empty and were ignored").not());
 
     // --quiet and structured JSON output stay clean.
     sloc_guard!()

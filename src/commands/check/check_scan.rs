@@ -12,8 +12,8 @@ use super::check_processing::CheckFileResult;
 ///
 /// Returns:
 /// - List of files to process
-/// - Optional scan result with directory stats (None in --files mode)
-/// - Whether to skip structure checks (true in --files mode)
+/// - Optional scan result with directory stats (`None` in `--files` mode or pure SLOC checks)
+/// - Whether to skip structure checks (`true` in `--files` mode or pure SLOC checks)
 pub fn scan_or_filter_files(
     args: &CheckArgs,
     cli: &Cli,
@@ -21,28 +21,7 @@ pub fn scan_or_filter_files(
     ctx: &CheckContext,
     project_root: &Path,
 ) -> crate::Result<(Vec<PathBuf>, Option<ScanResult>, bool)> {
-    if args.files.is_empty() {
-        // Normal mode: scan directories
-        // 1. Determine paths to scan
-        let paths_to_scan = resolve_scan_paths(paths, &args.include);
-
-        // 2. Scan directories using unified traversal (collects files + dir stats in one pass)
-        let mut scan_result = ctx
-            .scanner
-            .scan_all_with_structure(&paths_to_scan, ctx.structure_scan_config.as_ref())?;
-
-        // 2.1 Filter by git diff if --diff or --staged is specified
-        let files = filter_by_git_diff(
-            scan_result.files.clone(),
-            args.diff.as_deref(),
-            args.staged,
-            project_root,
-        )?;
-        // Keep `files` physical for IO/git, while structure checks and output consume stable
-        // configuration-root-relative identities.
-        scan_result.rebase_logical_paths(ctx.project_paths());
-        Ok((files, Some(scan_result), false))
-    } else {
+    if !args.files.is_empty() {
         // Pure incremental mode: process only listed files, skip structure checks
         // Warn about non-existent files before filtering them out
         let mut existing_files = Vec::with_capacity(args.files.len());
@@ -53,8 +32,47 @@ pub fn scan_or_filter_files(
                 crate::output::print_warning(&format!("file not found: {}", file.display()));
             }
         }
-        Ok((existing_files, None, true))
+        return Ok((existing_files, None, true));
     }
+
+    // Normal mode: scan directories
+    // 1. Determine paths to scan
+    let paths_to_scan = resolve_scan_paths(paths, &args.include);
+
+    let needs_structure_scan = ctx.structure_scan_config.is_some()
+        || ctx
+            .structure_checker
+            .as_ref()
+            .is_some_and(crate::checker::StructureChecker::is_enabled);
+
+    if !needs_structure_scan {
+        // Pure SLOC check: skip directory inventory, empty-dir probing, and logical rebasing.
+        let scanned_files = ctx.scanner.scan_all(&paths_to_scan)?;
+        let files = filter_by_git_diff(
+            scanned_files,
+            args.diff.as_deref(),
+            args.staged,
+            project_root,
+        )?;
+        return Ok((files, None, true));
+    }
+
+    // 2. Scan directories using unified traversal (collects files + dir stats in one pass)
+    let mut scan_result = ctx
+        .scanner
+        .scan_all_with_structure(&paths_to_scan, ctx.structure_scan_config.as_ref())?;
+
+    // 2.1 Filter by git diff if --diff or --staged is specified
+    let files = filter_by_git_diff(
+        scan_result.files.clone(),
+        args.diff.as_deref(),
+        args.staged,
+        project_root,
+    )?;
+    // Keep `files` physical for IO/git, while structure checks and output consume stable
+    // configuration-root-relative identities.
+    scan_result.rebase_logical_paths(ctx.project_paths());
+    Ok((files, Some(scan_result), false))
 }
 
 /// Partition file processing results into successes, stats, and errors.

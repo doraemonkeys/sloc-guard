@@ -59,4 +59,8 @@ pub const fn apply_cli_overrides(config: &mut crate::config::Config, args: &Chec
     if let Some(max_depth) = args.max_depth {
         config.structure.max_depth = Some(max_depth);
     }
+
+    if args.check_empty_dirs {
+        config.structure.ignore_empty_dirs = false;
+    }
 }

@@ -38,8 +38,12 @@ impl<F: FileFilter> DirectoryScanner<F> {
     }
 
     fn scan_without_gitignore(&self, root: &Path) -> Vec<PathBuf> {
+        let directory_pruner = self.filter.directory_pruner();
         WalkDir::new(root)
             .into_iter()
+            .filter_entry(move |entry| {
+                !entry.file_type().is_dir() || !directory_pruner(entry.path())
+            })
             .filter_map(std::result::Result::ok)
             .filter(|e| e.file_type().is_file() && self.filter.should_include(e.path()))
             .map(walkdir::DirEntry::into_path)
@@ -49,6 +53,7 @@ impl<F: FileFilter> DirectoryScanner<F> {
     fn scan_with_gitignore(&self, root: &Path) -> Vec<PathBuf> {
         use ignore::WalkBuilder;
 
+        let directory_pruner = self.filter.directory_pruner();
         WalkBuilder::new(root)
             .git_ignore(true)
             .git_global(true)
@@ -56,6 +61,12 @@ impl<F: FileFilter> DirectoryScanner<F> {
             .require_git(false)
             .hidden(false)
             .parents(true)
+            .filter_entry(move |entry| {
+                !entry
+                    .file_type()
+                    .is_some_and(|file_type| file_type.is_dir())
+                    || !directory_pruner(entry.path())
+            })
             .build()
             .filter_map(std::result::Result::ok)
             .filter(|e| e.file_type().is_some_and(|ft| ft.is_file()))

@@ -16,7 +16,7 @@ Rust CLI tool | Clap v4 | TOML config | Exit: 0=pass, 1=threshold exceeded, 2=co
 
 | Module | Purpose |
 |--------|---------|
-| `cli` | Clap CLI: `check` (with `--files`, `--diff`, `--staged`, `--ratchet`, `--write-sarif`, `--write-json`, `--warnings-as-errors`, `--fail-fast`, `--no-sloc-cache`), `stats` (subcommands: `summary`, `files`, `breakdown`, `trend`, `history`, `report`; `breakdown`/`report` support `--depth` for directory grouping; common flags: `--no-sloc-cache`), `snapshot` (record history entry; uses common stats flags), `init` (with `--detect`), `config`, `explain` commands; global flags: `--extends-policy`, `--no-config`, `--no-extends` |
+| `cli` | Clap CLI: `check` (with `--files`, `--diff`, `--staged`, `--ratchet`, `--write-sarif`, `--write-json`, `--warnings-as-errors`, `--fail-fast`, `--no-sloc-cache`, `--check-empty-dirs`), `stats` (subcommands: `summary`, `files`, `breakdown`, `trend`, `history`, `report`; `breakdown`/`report` support `--depth` for directory grouping; common flags: `--no-sloc-cache`), `snapshot` (record history entry; uses common stats flags), `init` (with `--detect`), `config`, `explain` commands; global flags: `--extends-policy`, `--no-config`, `--no-extends` |
 | `config/*` | `Config` (scanner/content/structure/check separation), `ContentConfig`, `StructureConfig`, `TrendConfig`, `CheckConfig`; loader discovers the nearest ancestor config up to the Git boundary and reports `ConfigOrigin`; `extends` inheritance (local/remote/preset); presets module (rust-strict, node-strict, python-strict, monorepo-base); remote fetching with `FetchPolicy` (Normal: 1h TTL, Offline: ignore TTL, ForceRefresh: skip cache), cache in state directory, `extends_sha256` hash verification; `expires.rs`: date parsing/validation |
 | `language/registry` | `LanguageRegistry`, `Language`, `CommentSyntax` - predefined + custom via [languages.<name>] config |
 | `counter/*` | `CommentDetector`, `SlocCounter` → `CountResult{Stats, IgnoredFile}`, inline ignore directives |
@@ -174,6 +174,7 @@ CLI args → load_config() → [if --extends-policy=offline] use cache only, err
 → CheckContext::from_config(config, warn_threshold, exclude_patterns, use_gitignore)
    → creates injectable context with CompositeScanner + RealFileReader + StructureScanConfig
 → [if --files] Pure incremental mode: skip directory scan, use provided files, disable structure checks
+   [else if pure SLOC] ctx.scanner.scan_all(paths) → files only (with directory pruning, skips structure inventory & empty-dir probing)
    [else] ctx.scanner.scan_all_with_structure(paths, structure_scan_config) → ScanResult { files, directories, allowlist_violations }
    (single WalkDir traversal collects both file list AND directory statistics)
 → [if --baseline] load_baseline() | [if --diff] filter changed files

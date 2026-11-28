@@ -28,9 +28,11 @@ pub(crate) use check_processing::{
     process_file_for_check_with_logical_path,
 };
 #[cfg(test)]
+pub(crate) use check_scan::scan_or_filter_files;
+#[cfg(test)]
 pub(crate) use runner::{
-    CheckOptions, IgnoredDirsNoticeInput, run_check_impl, run_check_with_context,
-    select_ignored_dirs_notice,
+    CheckOptions, EmptyDirsHintMode, IgnoredDirsNoticeInput, run_check_impl,
+    run_check_with_context, select_ignored_dirs_notice,
 };
 
 #[cfg(test)]

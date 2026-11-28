@@ -61,6 +61,7 @@ fn make_check_args(paths: Vec<PathBuf>) -> CheckArgs {
         max_files: None,
         max_dirs: None,
         max_depth: None,
+        check_empty_dirs: false,
         report_json: None,
         write_sarif: None,
         sarif_min_level: None,
@@ -315,6 +316,7 @@ fn notice_is_suppressed_when_quiet_or_structure_disabled() {
         quiet: false,
         verbose: 1,
         human_text: true,
+        hint_mode: EmptyDirsHintMode::CliOrConfig,
     };
 
     assert_eq!(
@@ -341,6 +343,7 @@ fn notice_stays_silent_on_populated_repo_without_verbose() {
             quiet: false,
             verbose: 0,
             human_text: true,
+            hint_mode: EmptyDirsHintMode::CliOrConfig,
         },
     );
     assert_eq!(notice, None);
@@ -357,11 +360,14 @@ fn notice_announces_all_empty_scan_in_text_mode_without_verbose() {
             quiet: false,
             verbose: 0,
             human_text: true,
+            hint_mode: EmptyDirsHintMode::CliOrConfig,
         },
     )
     .expect("single empty scanned dir should emit notice in text mode");
     assert!(single.message.contains("The scanned directory is empty"));
-    assert!(single.suggestion.is_some());
+    let suggestion = single.suggestion.unwrap();
+    assert!(suggestion.contains("--check-empty-dirs"));
+    assert!(suggestion.contains("ignore_empty_dirs = false"));
 
     let plural = select_ignored_dirs_notice(
         true,
@@ -372,6 +378,7 @@ fn notice_announces_all_empty_scan_in_text_mode_without_verbose() {
             quiet: false,
             verbose: 0,
             human_text: true,
+            hint_mode: EmptyDirsHintMode::CliOnly,
         },
     )
     .expect("multiple empty scanned dirs should emit notice in text mode");
@@ -380,7 +387,9 @@ fn notice_announces_all_empty_scan_in_text_mode_without_verbose() {
             .message
             .contains("All 4 scanned directories are empty")
     );
-    assert!(plural.suggestion.is_some());
+    let cli_only_suggestion = plural.suggestion.unwrap();
+    assert!(cli_only_suggestion.contains("--check-empty-dirs"));
+    assert!(!cli_only_suggestion.contains("ignore_empty_dirs = false"));
 
     // Structured formats stay silent unless -v is requested.
     assert_eq!(
@@ -393,6 +402,7 @@ fn notice_announces_all_empty_scan_in_text_mode_without_verbose() {
                 quiet: false,
                 verbose: 0,
                 human_text: false,
+                hint_mode: EmptyDirsHintMode::CliOrConfig,
             },
         ),
         None
@@ -407,6 +417,7 @@ fn notice_announces_all_empty_scan_in_text_mode_without_verbose() {
                 quiet: false,
                 verbose: 1,
                 human_text: false,
+                hint_mode: EmptyDirsHintMode::CliOrConfig,
             },
         )
         .is_some()
@@ -422,6 +433,7 @@ fn verbose_notice_distinguishes_empty_and_excluded_only_dirs() {
         quiet: false,
         verbose: 1,
         human_text: true,
+        hint_mode: EmptyDirsHintMode::CliOrConfig,
     };
 
     assert_eq!(select_ignored_dirs_notice(true, base), None);
@@ -435,7 +447,34 @@ fn verbose_notice_distinguishes_empty_and_excluded_only_dirs() {
     )
     .unwrap();
     assert_eq!(empty_only.message, "Ignored 2 empty directories.");
-    assert!(empty_only.suggestion.is_some());
+    assert!(
+        empty_only
+            .suggestion
+            .unwrap()
+            .contains("ignore_empty_dirs = false")
+    );
+
+    let empty_cli_only = select_ignored_dirs_notice(
+        true,
+        IgnoredDirsNoticeInput {
+            ignored_empty: 2,
+            hint_mode: EmptyDirsHintMode::CliOnly,
+            ..base
+        },
+    )
+    .unwrap();
+    assert!(
+        empty_cli_only
+            .suggestion
+            .unwrap()
+            .contains("--check-empty-dirs")
+    );
+    assert!(
+        !empty_cli_only
+            .suggestion
+            .unwrap()
+            .contains("ignore_empty_dirs = false")
+    );
 
     let excluded_only = select_ignored_dirs_notice(
         true,
@@ -466,4 +505,149 @@ fn verbose_notice_distinguishes_empty_and_excluded_only_dirs() {
         "Ignored 1 empty directory and skipped 2 directories whose entries are all excluded."
     );
     assert!(both.suggestion.is_some());
+}
+
+#[test]
+fn apply_cli_overrides_structure_check_empty_dirs() {
+    let mut config = Config::default();
+    assert!(config.structure.ignore_empty_dirs);
+
+    let args = CheckArgs {
+        check_empty_dirs: true,
+        ..make_check_args(vec![PathBuf::from("src")])
+    };
+
+    apply_cli_overrides(&mut config, &args);
+    assert!(!config.structure.ignore_empty_dirs);
+}
+
+// =============================================================================
+// Pure SLOC vs Structure-Aware Scanner Dispatch Tests
+// =============================================================================
+
+#[test]
+fn scan_or_filter_files_routes_pure_sloc_to_scan_all() {
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::scanner::{ScanResult, StructureScanConfig};
+
+    struct SpyScanner {
+        scan_all_calls: Arc<AtomicUsize>,
+        structure_calls: Arc<AtomicUsize>,
+        files: Vec<PathBuf>,
+    }
+
+    impl FileScanner for SpyScanner {
+        fn scan(&self, _root: &Path) -> crate::Result<Vec<PathBuf>> {
+            Ok(self.files.clone())
+        }
+
+        fn scan_all(&self, _paths: &[PathBuf]) -> crate::Result<Vec<PathBuf>> {
+            self.scan_all_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.files.clone())
+        }
+
+        fn scan_with_structure(
+            &self,
+            _root: &Path,
+            _structure_config: Option<&StructureScanConfig>,
+        ) -> crate::Result<ScanResult> {
+            Ok(ScanResult {
+                files: self.files.clone(),
+                ..Default::default()
+            })
+        }
+
+        fn scan_all_with_structure(
+            &self,
+            _paths: &[PathBuf],
+            _structure_config: Option<&StructureScanConfig>,
+        ) -> crate::Result<ScanResult> {
+            self.structure_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ScanResult {
+                files: self.files.clone(),
+                ..Default::default()
+            })
+        }
+    }
+
+    let temp_dir = TempDir::new().unwrap();
+    let sample_file = temp_dir.path().join("lib.rs");
+    let cli = make_cli_for_check(ColorChoice::Never, 0, true, true);
+    let args = make_check_args(vec![temp_dir.path().to_path_buf()]);
+    let paths = args.paths.clone();
+
+    // 1. Pure SLOC: disabled structure checker + no structure_scan_config -> uses scan_all().
+    let scan_all_calls = Arc::new(AtomicUsize::new(0));
+    let structure_calls = Arc::new(AtomicUsize::new(0));
+    let config = Config::default();
+    let ctx = CheckContext::new(
+        LanguageRegistry::default(),
+        ThresholdChecker::new(config.clone()).unwrap(),
+        Some(crate::checker::StructureChecker::new(&config.structure).unwrap()),
+        None,
+        Box::new(SpyScanner {
+            scan_all_calls: Arc::clone(&scan_all_calls),
+            structure_calls: Arc::clone(&structure_calls),
+            files: vec![sample_file.clone()],
+        }),
+        Box::new(RealFileReader),
+    );
+    let (files, scan_result, skip_structure) =
+        scan_or_filter_files(&args, &cli, &paths, &ctx, temp_dir.path()).unwrap();
+    assert_eq!(files, vec![sample_file.clone()]);
+    assert!(scan_result.is_none());
+    assert!(skip_structure);
+    assert_eq!(scan_all_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(structure_calls.load(Ordering::SeqCst), 0);
+
+    // 2. Global allow/deny only (structure_scan_config = Some, checker disabled) -> uses structure scan.
+    let scan_all_calls = Arc::new(AtomicUsize::new(0));
+    let structure_calls = Arc::new(AtomicUsize::new(0));
+    let ctx_allowlist = CheckContext::new(
+        LanguageRegistry::default(),
+        ThresholdChecker::new(config.clone()).unwrap(),
+        Some(crate::checker::StructureChecker::new(&config.structure).unwrap()),
+        Some(StructureScanConfig::default()),
+        Box::new(SpyScanner {
+            scan_all_calls: Arc::clone(&scan_all_calls),
+            structure_calls: Arc::clone(&structure_calls),
+            files: vec![sample_file.clone()],
+        }),
+        Box::new(RealFileReader),
+    );
+    let (files, scan_result, skip_structure) =
+        scan_or_filter_files(&args, &cli, &paths, &ctx_allowlist, temp_dir.path()).unwrap();
+    assert_eq!(files, vec![sample_file.clone()]);
+    assert!(scan_result.is_some());
+    assert!(!skip_structure);
+    assert_eq!(scan_all_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(structure_calls.load(Ordering::SeqCst), 1);
+
+    // 3. Enabled StructureChecker without structure_scan_config -> still uses structure scan.
+    let scan_all_calls = Arc::new(AtomicUsize::new(0));
+    let structure_calls = Arc::new(AtomicUsize::new(0));
+    let mut structure_config = Config::default();
+    structure_config.structure.max_files = Some(10);
+    let ctx_checker = CheckContext::new(
+        LanguageRegistry::default(),
+        ThresholdChecker::new(structure_config.clone()).unwrap(),
+        Some(crate::checker::StructureChecker::new(&structure_config.structure).unwrap()),
+        None,
+        Box::new(SpyScanner {
+            scan_all_calls: Arc::clone(&scan_all_calls),
+            structure_calls: Arc::clone(&structure_calls),
+            files: vec![sample_file.clone()],
+        }),
+        Box::new(RealFileReader),
+    );
+    let (files, scan_result, skip_structure) =
+        scan_or_filter_files(&args, &cli, &paths, &ctx_checker, temp_dir.path()).unwrap();
+    assert_eq!(files, vec![sample_file]);
+    assert!(scan_result.is_some());
+    assert!(!skip_structure);
+    assert_eq!(scan_all_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(structure_calls.load(Ordering::SeqCst), 1);
 }
