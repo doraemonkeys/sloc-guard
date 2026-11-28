@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use crate::checker::DirStats;
 use crate::checker::structure::*;
 use crate::config::{StructureConfig, StructureRule, UNLIMITED};
 

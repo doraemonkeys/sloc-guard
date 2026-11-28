@@ -69,6 +69,21 @@ struct DirNode {
     populated: bool,
 }
 
+/// Borrowed view of a validated directory node in [`ScannedDirTree`].
+///
+/// Separates the preserved display/reporting path ([`Self::path`]) from the
+/// normalized matching key ([`Self::norm_path`]) so callers keep display paths
+/// intact for violations while performing rule matching and child-path
+/// derivation strictly in normalized path space.
+#[derive(Clone, Copy)]
+pub(super) struct ScannedDirEntry<'a> {
+    pub(super) id: usize,
+    pub(super) path: &'a Path,
+    pub(super) norm_path: &'a Path,
+    pub(super) stats: &'a DirStats,
+    pub(super) populated: bool,
+}
+
 /// Validated, pre-analyzed directory tree consumed by [`super::StructureChecker`].
 ///
 /// Guarantees child closure (every child listed in `DirStats::dirs` has a
@@ -278,43 +293,45 @@ impl ScannedDirTree {
         self.active_count
     }
 
-    /// Look up a node by an already-normalized path key.
-    pub(super) fn lookup_normalized(
-        &self,
-        norm_path: &Path,
-    ) -> Option<(usize, &PathBuf, &DirStats, bool)> {
-        self.index.get(norm_path).map(|&id| {
-            let node = &self.nodes[id];
-            (id, &node.path, &node.stats, node.populated)
-        })
+    fn entry(&self, id: usize) -> ScannedDirEntry<'_> {
+        let node = &self.nodes[id];
+        ScannedDirEntry {
+            id,
+            path: &node.path,
+            norm_path: &node.norm_path,
+            stats: &node.stats,
+            populated: node.populated,
+        }
     }
 
-    /// Return the display/matching path of `node_id`'s validated in-tree parent, if any.
-    pub(super) fn parent_path(&self, node_id: usize) -> Option<&Path> {
+    /// Look up a node by an already-normalized path key.
+    pub(super) fn lookup_normalized(&self, norm_path: &Path) -> Option<ScannedDirEntry<'_>> {
+        self.index.get(norm_path).map(|&id| self.entry(id))
+    }
+
+    /// Return the normalized matching path of `node_id`'s validated in-tree parent, if any.
+    pub(super) fn parent_norm_path(&self, node_id: usize) -> Option<&Path> {
         self.nodes[node_id]
             .parent
-            .map(|parent_id| self.nodes[parent_id].path.as_path())
+            .map(|parent_id| self.nodes[parent_id].norm_path.as_path())
     }
 
-    /// Iterate over all populated directories as `(node_id, path, raw_stats)`.
-    pub(super) fn populated_entries(&self) -> impl Iterator<Item = (usize, &PathBuf, &DirStats)> {
-        self.nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(id, node)| node.populated.then_some((id, &node.path, &node.stats)))
+    /// Iterate over all populated directories.
+    pub(super) fn populated_entries(&self) -> impl Iterator<Item = ScannedDirEntry<'_>> {
+        (0..self.nodes.len())
+            .filter(|&id| self.nodes[id].populated)
+            .map(|id| self.entry(id))
     }
 
-    /// Iterate over all directories whose subtrees contain no visible files as
-    /// `(node_id, path, raw_stats)`.
-    pub(super) fn unpopulated_entries(&self) -> impl Iterator<Item = (usize, &PathBuf, &DirStats)> {
-        self.nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(id, node)| (!node.populated).then_some((id, &node.path, &node.stats)))
+    /// Iterate over all directories whose subtrees contain no visible files.
+    pub(super) fn unpopulated_entries(&self) -> impl Iterator<Item = ScannedDirEntry<'_>> {
+        (0..self.nodes.len())
+            .filter(|&id| !self.nodes[id].populated)
+            .map(|id| self.entry(id))
     }
 
     /// Partition a directory's immediate child directories into:
-    /// - populated `(basename, logical_path)` pairs (retained for `count_exclude` and `max_dirs`)
+    /// - populated `(basename, norm_path)` pairs (retained for `count_exclude` and `max_dirs`)
     /// - sorted names of child directories omitted because their subtrees contain no visible files
     pub(super) fn partition_child_dirs(
         &self,
@@ -327,7 +344,7 @@ impl ScannedDirTree {
         for (name, &child_id) in node.stats.dirs.iter().zip(&node.child_nodes) {
             let child = &self.nodes[child_id];
             if child.populated {
-                populated_dirs.push((name.as_os_str(), child.path.as_path()));
+                populated_dirs.push((name.as_os_str(), child.norm_path.as_path()));
             } else {
                 omitted_no_file_dirs.push(name.to_string_lossy().into_owned());
             }

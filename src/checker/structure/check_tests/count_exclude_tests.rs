@@ -741,3 +741,93 @@ fn explain_excluded_from_scan_reports_no_counts_and_no_hits() {
     assert_eq!(explanation.inventory, DirInventory::ExcludedFromScan);
     assert!(explanation.count_exclude[0].hits.is_none());
 }
+
+#[test]
+fn explain_matches_path_qualified_count_exclude_for_non_canonical_dir_paths() {
+    // Non-canonical caller paths (`src///`, `././`, `..///`) hit normalized tree
+    // nodes and must join file names in normalized path space so repeated
+    // separators or leading `./` do not break path-qualified `count_exclude`.
+    let config = StructureConfig {
+        max_files: Some(1),
+        count_exclude: vec![
+            "src/foo.rs".to_string(),
+            "./README.md".to_string(),
+            "../shared.rs".to_string(),
+        ],
+        ..Default::default()
+    };
+    let checker = StructureChecker::new(&config).unwrap();
+
+    let mut raw = HashMap::new();
+    raw.insert(
+        PathBuf::from("."),
+        stats_with_children(&["README.md", "main.rs"], &["src"], 0),
+    );
+    raw.insert(
+        PathBuf::from("src"),
+        stats_with_children(&["foo.rs", "bar.rs"], &[], 1),
+    );
+    raw.insert(
+        PathBuf::from(".."),
+        stats_with_children(&["shared.rs", "keep.rs"], &[], 1),
+    );
+    let tree = dir_tree(raw);
+
+    assert!(checker.check(&tree).is_empty());
+
+    let src_exp = checker.explain(Path::new("src///"), scanned_inventory(&tree));
+    assert_eq!(src_exp.path, Path::new("src///"));
+    assert_eq!(hits(&src_exp, 0).files, vec!["foo.rs"]);
+    assert_eq!(scanned_counts(&src_exp).raw_file_count, 2);
+    assert_eq!(scanned_counts(&src_exp).effective_file_count, 1);
+
+    for root_alias in ["././", "./.", ".//"] {
+        let root_exp = checker.explain(Path::new(root_alias), scanned_inventory(&tree));
+        assert_eq!(root_exp.path, Path::new(root_alias));
+        assert_eq!(hits(&root_exp, 1).files, vec!["README.md"]);
+        assert_eq!(scanned_counts(&root_exp).raw_file_count, 2);
+        assert_eq!(scanned_counts(&root_exp).effective_file_count, 1);
+    }
+
+    let parent_exp = checker.explain(Path::new("..///"), scanned_inventory(&tree));
+    assert_eq!(parent_exp.path, Path::new("..///"));
+    assert_eq!(hits(&parent_exp, 2).files, vec!["shared.rs"]);
+    assert_eq!(scanned_counts(&parent_exp).raw_file_count, 2);
+    assert_eq!(scanned_counts(&parent_exp).effective_file_count, 1);
+}
+
+#[test]
+fn check_with_report_matches_path_qualified_count_exclude_for_unrooted_non_canonical_keys() {
+    // Unrooted `ScannedDirTree` entries may retain raw keys (`src///`, `./.`);
+    // `count_exclude` matching must use `norm_path` while violations still
+    // report the preserved display path.
+    let mut raw = HashMap::new();
+    raw.insert(
+        PathBuf::from("src///"),
+        stats_with_children(&["foo.rs", "bar.rs"], &[], 1),
+    );
+    raw.insert(
+        PathBuf::from("./."),
+        stats_with_children(&["README.md", "lib.rs"], &[], 0),
+    );
+    let tree = dir_tree(raw);
+
+    let pass_checker = StructureChecker::new(&config_with_count_exclude(
+        1,
+        &["src/foo.rs", "./README.md"],
+    ))
+    .unwrap();
+    assert!(pass_checker.check_with_report(&tree).violations.is_empty());
+
+    let fail_checker = StructureChecker::new(&config_with_count_exclude(
+        0,
+        &["src/foo.rs", "./README.md"],
+    ))
+    .unwrap();
+    let violations = fail_checker.check_with_report(&tree).violations;
+    assert_eq!(violations.len(), 2);
+    assert_eq!(violations[0].path, PathBuf::from("./."));
+    assert_eq!(violations[0].actual, 1);
+    assert_eq!(violations[1].path, PathBuf::from("src///"));
+    assert_eq!(violations[1].actual, 1);
+}
