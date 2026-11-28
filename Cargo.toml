@@ -3,7 +3,6 @@ name = "sloc-guard"
 version = "0.6.0"
 edition = "2024"
 repository = "https://github.com/doraemonkeys/sloc-guard"
-homepage = "https://github.com/doraemonkeys/sloc-guard"
 license = "Apache-2.0"
 readme = "README.md"
 keywords = ["sloc", "code-quality", "linter", "static-analysis", "complexity"]
