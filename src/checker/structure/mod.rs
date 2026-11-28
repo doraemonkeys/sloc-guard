@@ -117,7 +117,10 @@ impl StructureChecker {
         stats: &DirStats,
     ) -> bool {
         let self_limits = self.resolve_limits(path);
-        if Self::has_finite_limit(self_limits.max_depth)
+        // A zero metric (effective depth 0 or 0 subdirs) can never exceed any valid
+        // non-negative limit, so only non-zero suppressed metrics count as affected.
+        if (self_limits.effective_depth(stats.depth) > 0
+            && Self::has_finite_limit(self_limits.max_depth))
             || (!stats.dirs.is_empty() && Self::has_finite_limit(self_limits.max_dirs))
         {
             return true;
@@ -324,12 +327,7 @@ impl StructureChecker {
             let warn_limit = limits.warn_threshold.unwrap_or(DEFAULT_WARN_THRESHOLD);
             let warn_limit = ((limit as f64) * warn_limit).ceil() as usize;
 
-            // Calculate effective depth: relative to base if relative_depth is set
-            let effective_depth = if limits.relative_depth {
-                depth.saturating_sub(limits.base_depth)
-            } else {
-                depth
-            };
+            let effective_depth = limits.effective_depth(depth);
 
             if effective_depth > limit_usize {
                 violations.push(StructureViolation::new(

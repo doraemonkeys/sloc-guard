@@ -166,3 +166,15 @@ pub(super) struct StructureLimits<'a> {
     pub count_exclude: Option<&'a CompiledCountExclude>,
     pub override_reason: Option<String>,
 }
+
+impl StructureLimits<'_> {
+    /// Effective depth evaluated against `max_depth`, accounting for `relative_depth`.
+    #[must_use]
+    pub const fn effective_depth(&self, depth: usize) -> usize {
+        if self.relative_depth {
+            depth.saturating_sub(self.base_depth)
+        } else {
+            depth
+        }
+    }
+}

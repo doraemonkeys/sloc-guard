@@ -339,6 +339,159 @@ fn omitted_count_ignores_unscanned_parent_and_childless_leaf_under_max_dirs_only
 }
 
 #[test]
+fn omitted_count_ignores_zero_effective_depth_under_max_depth_only() {
+    // 1. Single empty root at depth 0 under `max_depth`-only cannot exceed any valid
+    //    `max_depth >= 0`, matching `max_dirs`-only behavior for childless leaves.
+    let mut empty_root = HashMap::new();
+    empty_root.insert(PathBuf::from("."), raw_dir(&[], &[], 0));
+    let empty_root_tree = dir_tree(empty_root);
+
+    let global_max_depth = StructureChecker::new(&config_with_depth_limit(2)).unwrap();
+    assert_eq!(
+        global_max_depth
+            .check_with_report(&empty_root_tree)
+            .omitted_no_file_dir_count,
+        0
+    );
+    assert_eq!(
+        global_max_depth
+            .explain(
+                Path::new("."),
+                DirInventorySource::ConfiguredScan(&empty_root_tree)
+            )
+            .inventory,
+        DirInventory::NoVisibleFiles {
+            counts: StructureCounts {
+                raw_file_count: 0,
+                raw_dir_count: 0,
+                effective_file_count: 0,
+                effective_dir_count: 0,
+            },
+            omitted_no_file_dirs: Vec::new(),
+            omitted_from_dir_limits: false,
+        }
+    );
+
+    // 2. Nested empty chain under `max_depth`-only omits only directories with depth > 0.
+    let mut empty_chain = HashMap::new();
+    empty_chain.insert(PathBuf::from("."), raw_dir(&[], &["a"], 0));
+    empty_chain.insert(PathBuf::from("a"), raw_dir(&[], &["b"], 1));
+    empty_chain.insert(PathBuf::from("a/b"), raw_dir(&[], &[], 2));
+    let empty_chain_tree = dir_tree(empty_chain);
+    assert_eq!(
+        global_max_depth
+            .check_with_report(&empty_chain_tree)
+            .omitted_no_file_dir_count,
+        2 // `a` and `a/b`; root `.` has depth 0
+    );
+    assert_eq!(
+        global_max_depth
+            .explain(
+                Path::new("."),
+                DirInventorySource::ConfiguredScan(&empty_chain_tree)
+            )
+            .inventory,
+        DirInventory::NoVisibleFiles {
+            counts: StructureCounts {
+                raw_file_count: 0,
+                raw_dir_count: 1,
+                effective_file_count: 0,
+                effective_dir_count: 0,
+            },
+            omitted_no_file_dirs: vec!["a".to_string()],
+            omitted_from_dir_limits: false,
+        }
+    );
+    assert_eq!(
+        global_max_depth
+            .explain(
+                Path::new("a"),
+                DirInventorySource::ConfiguredScan(&empty_chain_tree)
+            )
+            .inventory,
+        DirInventory::NoVisibleFiles {
+            counts: StructureCounts {
+                raw_file_count: 0,
+                raw_dir_count: 1,
+                effective_file_count: 0,
+                effective_dir_count: 0,
+            },
+            omitted_no_file_dirs: vec!["b".to_string()],
+            omitted_from_dir_limits: true,
+        }
+    );
+
+    // 3. `relative_depth = true`: base directory has effective depth 0 (not affected),
+    //    while its nested empty child has effective depth 1 (affected).
+    let mut rel_tree_raw = HashMap::new();
+    rel_tree_raw.insert(PathBuf::from("."), raw_dir(&["Cargo.toml"], &["src"], 0));
+    rel_tree_raw.insert(PathBuf::from("src"), raw_dir(&["lib.rs"], &["features"], 1));
+    rel_tree_raw.insert(
+        PathBuf::from("src/features"),
+        raw_dir(&[], &["empty_sub"], 2),
+    );
+    rel_tree_raw.insert(
+        PathBuf::from("src/features/empty_sub"),
+        raw_dir(&[], &[], 3),
+    );
+    let rel_tree = dir_tree(rel_tree_raw);
+
+    let relative_depth_checker = StructureChecker::new(&StructureConfig {
+        rules: vec![StructureRule {
+            scope: "src/features/".to_string(),
+            max_depth: Some(2),
+            relative_depth: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .unwrap();
+
+    assert_eq!(
+        relative_depth_checker
+            .check_with_report(&rel_tree)
+            .omitted_no_file_dir_count,
+        1 // only `src/features/empty_sub` (effective depth 1); `src/features` has effective depth 0
+    );
+    assert_eq!(
+        relative_depth_checker
+            .explain(
+                Path::new("src/features"),
+                DirInventorySource::ConfiguredScan(&rel_tree)
+            )
+            .inventory,
+        DirInventory::NoVisibleFiles {
+            counts: StructureCounts {
+                raw_file_count: 0,
+                raw_dir_count: 1,
+                effective_file_count: 0,
+                effective_dir_count: 0,
+            },
+            omitted_no_file_dirs: vec!["empty_sub".to_string()],
+            omitted_from_dir_limits: false,
+        }
+    );
+    assert_eq!(
+        relative_depth_checker
+            .explain(
+                Path::new("src/features/empty_sub"),
+                DirInventorySource::ConfiguredScan(&rel_tree)
+            )
+            .inventory,
+        DirInventory::NoVisibleFiles {
+            counts: StructureCounts {
+                raw_file_count: 0,
+                raw_dir_count: 0,
+                effective_file_count: 0,
+                effective_dir_count: 0,
+            },
+            omitted_no_file_dirs: Vec::new(),
+            omitted_from_dir_limits: true,
+        }
+    );
+}
+
+#[test]
 fn count_exclude_and_no_visible_files_pruning_do_not_double_subtract() {
     let mut raw = HashMap::new();
     raw.insert(
@@ -601,6 +754,136 @@ fn rebase_logical_paths_compacts_overlapping_physical_paths_and_handles_noops() 
     assert_eq!(
         tree.raw_stats(Path::new("src/inner")).unwrap().files,
         vec![OsString::from("lib.rs")]
+    );
+}
+
+#[test]
+fn rebase_collision_tie_breaks_by_original_physical_path_and_preserves_parent_priority() {
+    use crate::project::ProjectPaths;
+
+    let rooted = ProjectPaths::rooted_with_cwd(PathBuf::from("/repo"), PathBuf::from("/repo"));
+
+    // 1. Equal stats and equal parent status: lexicographically smaller pre-rebase physical path
+    //    (`a/../src` < `z/../src`) must win regardless of HashMap insertion order.
+    let mut raw_ab = HashMap::new();
+    raw_ab.insert(PathBuf::from("a/../src"), raw_dir(&["from_a.rs"], &[], 1));
+    raw_ab.insert(PathBuf::from("z/../src"), raw_dir(&["from_z.rs"], &[], 1));
+    let mut tree_ab = ScannedDirTree::try_from(raw_ab).unwrap();
+    tree_ab.rebase_logical_paths(&rooted);
+
+    let mut raw_ba = HashMap::new();
+    raw_ba.insert(PathBuf::from("z/../src"), raw_dir(&["from_z.rs"], &[], 1));
+    raw_ba.insert(PathBuf::from("a/../src"), raw_dir(&["from_a.rs"], &[], 1));
+    let mut tree_ba = ScannedDirTree::try_from(raw_ba).unwrap();
+    tree_ba.rebase_logical_paths(&rooted);
+
+    assert_eq!(tree_ab, tree_ba);
+    assert_eq!(
+        tree_ab.raw_stats(Path::new("src")).unwrap().files,
+        vec![OsString::from("from_a.rs")]
+    );
+
+    // 2. `parent.is_some()` must take priority over the physical-path tie-breaker:
+    //    `./a/../src` < `src` lexicographically, yet `src` is attached to `.` and must win.
+    let mut parent_vs_detached = HashMap::new();
+    parent_vs_detached.insert(PathBuf::from("."), raw_dir(&[], &["src"], 0));
+    parent_vs_detached.insert(PathBuf::from("src"), raw_dir(&["attached.rs"], &[], 1));
+    parent_vs_detached.insert(
+        PathBuf::from("./a/../src"),
+        raw_dir(&["detached.rs"], &[], 1),
+    );
+    let mut attached_tree = ScannedDirTree::try_from(parent_vs_detached).unwrap();
+    attached_tree.rebase_logical_paths(&rooted);
+
+    assert_eq!(
+        attached_tree.raw_stats(Path::new("src")).unwrap().files,
+        vec![OsString::from("attached.rs")]
+    );
+    assert!(attached_tree.is_populated(Path::new(".")));
+}
+
+#[test]
+fn rebase_collision_with_divergent_subdirs_leaves_no_one_way_parent_edges() {
+    use crate::project::ProjectPaths;
+
+    let rooted = ProjectPaths::rooted_with_cwd(PathBuf::from("/repo"), PathBuf::from("/repo"));
+
+    // Colliding physical paths with divergent `dirs`: `a/../src` wins over `z/../src`.
+    // `z/../src/dropped_child` survives at logical path `src/dropped_child`, but must NOT retain
+    // a one-way `parent -> src` pointer since the winning `src` does not list `dropped_child`.
+    let mut raw = HashMap::new();
+    raw.insert(
+        PathBuf::from("a/../src"),
+        raw_dir(&["keep.rs"], &["kept_child"], 1),
+    );
+    raw.insert(PathBuf::from("a/../src/kept_child"), raw_dir(&[], &[], 2));
+    raw.insert(
+        PathBuf::from("z/../src"),
+        raw_dir(&["drop.rs"], &["dropped_child"], 1),
+    );
+    raw.insert(
+        PathBuf::from("z/../src/dropped_child"),
+        raw_dir(&[], &[], 2),
+    );
+
+    let mut tree = ScannedDirTree::try_from(raw).unwrap();
+    tree.rebase_logical_paths(&rooted);
+
+    let checker = StructureChecker::new(&config_with_dir_limit(1)).unwrap();
+    let report = checker.check_with_report(&tree);
+    assert!(report.violations.is_empty());
+    // Only `src/kept_child` is a child of `src`; `src/dropped_child` has no parent edge.
+    assert_eq!(report.omitted_no_file_dir_count, 1);
+
+    assert_eq!(
+        checker
+            .explain(Path::new("src"), DirInventorySource::ConfiguredScan(&tree))
+            .inventory,
+        DirInventory::ConfiguredScan {
+            counts: StructureCounts {
+                raw_file_count: 1,
+                raw_dir_count: 1,
+                effective_file_count: 1,
+                effective_dir_count: 0,
+            },
+            omitted_no_file_dirs: vec!["kept_child".to_string()],
+        }
+    );
+    assert_eq!(
+        checker
+            .explain(
+                Path::new("src/kept_child"),
+                DirInventorySource::ConfiguredScan(&tree)
+            )
+            .inventory,
+        DirInventory::NoVisibleFiles {
+            counts: StructureCounts {
+                raw_file_count: 0,
+                raw_dir_count: 0,
+                effective_file_count: 0,
+                effective_dir_count: 0,
+            },
+            omitted_no_file_dirs: Vec::new(),
+            omitted_from_dir_limits: true,
+        }
+    );
+    assert_eq!(
+        checker
+            .explain(
+                Path::new("src/dropped_child"),
+                DirInventorySource::ConfiguredScan(&tree)
+            )
+            .inventory,
+        DirInventory::NoVisibleFiles {
+            counts: StructureCounts {
+                raw_file_count: 0,
+                raw_dir_count: 0,
+                effective_file_count: 0,
+                effective_dir_count: 0,
+            },
+            omitted_no_file_dirs: Vec::new(),
+            omitted_from_dir_limits: false,
+        }
     );
 }
 

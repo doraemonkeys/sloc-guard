@@ -148,13 +148,16 @@ impl ScannedDirTree {
         }
 
         let mut new_index = HashMap::with_capacity(self.nodes.len());
+        // Preserve pre-rebase physical paths by move (zero clones) so collision compaction
+        // can still break ties deterministically after `node.path` holds the shared logical path.
+        let mut original_paths = Vec::with_capacity(self.nodes.len());
         let mut has_collisions = false;
 
         for (id, node) in self.nodes.iter_mut().enumerate() {
-            let logical = project_paths.logical(&node.path);
-            node.stats.depth = project_paths.logical_depth(&node.path);
+            let (logical, depth) = project_paths.logical_with_depth(&node.path);
+            node.stats.depth = depth;
             node.norm_path = normalize_for_matching(&logical);
-            node.path = logical;
+            original_paths.push(std::mem::replace(&mut node.path, logical));
             if new_index.insert(node.norm_path.clone(), id).is_some() {
                 has_collisions = true;
             }
@@ -167,25 +170,18 @@ impl ScannedDirTree {
 
         // Overlapping multi-root scans (e.g. `src` and `./sub/../src`) can project
         // distinct physical paths onto the same logical path; compact deterministically.
-        self.compact_rebased_collisions();
+        self.compact_rebased_collisions(&original_paths);
     }
 
-    fn compact_rebased_collisions(&mut self) {
+    fn compact_rebased_collisions(&mut self, original_paths: &[PathBuf]) {
         let mut winner_by_norm: HashMap<PathBuf, usize> = HashMap::with_capacity(self.nodes.len());
         for (id, node) in self.nodes.iter().enumerate() {
             let replace = winner_by_norm
                 .get(&node.norm_path)
                 .is_none_or(|&existing_id| {
                     let existing = &self.nodes[existing_id];
-                    (
-                        node.populated,
-                        entry_priority(&node.path, &node.stats),
-                        node.parent.is_some(),
-                    ) > (
-                        existing.populated,
-                        entry_priority(&existing.path, &existing.stats),
-                        existing.parent.is_some(),
-                    )
+                    rebase_collision_priority(node, &original_paths[id])
+                        > rebase_collision_priority(existing, &original_paths[existing_id])
                 });
             if replace {
                 winner_by_norm.insert(node.norm_path.clone(), id);
@@ -197,18 +193,6 @@ impl ScannedDirTree {
             .iter()
             .map(|node| winner_by_norm[&node.norm_path])
             .collect();
-
-        for id in 0..self.nodes.len() {
-            let winner = old_to_winner[id];
-            if winner != id {
-                let loser_populated = self.nodes[id].populated;
-                let loser_parent = self.nodes[id].parent;
-                self.nodes[winner].populated |= loser_populated;
-                if self.nodes[winner].parent.is_none() {
-                    self.nodes[winner].parent = loser_parent;
-                }
-            }
-        }
 
         let mut winner_to_new: Vec<Option<usize>> = vec![None; self.nodes.len()];
         let mut compacted = Vec::with_capacity(winner_by_norm.len());
@@ -228,14 +212,25 @@ impl ScannedDirTree {
                 .expect("every winner id was assigned a compacted index")
         };
 
-        for (new_id, node) in compacted.iter_mut().enumerate() {
-            node.parent = node.parent.map(remap).filter(|&p| p != new_id);
+        // Rebuild parent links strictly from surviving `child_nodes` so discarded losers
+        // cannot leave one-way child -> winner edges when colliding entries had different `dirs`.
+        for node in &mut compacted {
+            node.parent = None;
             for child in &mut node.child_nodes {
                 *child = remap(*child);
             }
         }
+        for parent_id in 0..compacted.len() {
+            for i in 0..compacted[parent_id].child_nodes.len() {
+                let child_id = compacted[parent_id].child_nodes[i];
+                if child_id != parent_id {
+                    compacted[child_id].parent = Some(parent_id);
+                }
+            }
+        }
 
-        // Propagate any populated status merged from colliding losers upward along remapped parents.
+        // Propagate winner populated flags upward along rebuilt parent links (e.g. when a
+        // populated detached root replaced an unpopulated child attached to a surviving parent).
         let active_count = propagate_populated_upward(&mut compacted);
 
         self.nodes = compacted;
@@ -407,6 +402,24 @@ const fn entry_priority<'a>(
         stats.files.len(),
         stats.dirs.len(),
         Reverse(path),
+    )
+}
+
+/// Strict total order for deterministic collision compaction after logical rebasing.
+///
+/// `Reverse(original_path)` must remain the final tie-breaker because pre-rebase physical
+/// paths are already unique across `nodes` and would otherwise shadow `parent.is_some()`.
+const fn rebase_collision_priority<'a>(
+    node: &DirNode,
+    original_path: &'a Path,
+) -> (bool, bool, usize, usize, bool, Reverse<&'a Path>) {
+    (
+        node.populated,
+        !node.stats.files.is_empty(),
+        node.stats.files.len(),
+        node.stats.dirs.len(),
+        node.parent.is_some(),
+        Reverse(original_path),
     )
 }
 
