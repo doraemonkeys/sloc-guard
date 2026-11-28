@@ -576,10 +576,11 @@ impl CheckContext {
             }
         }
 
-        // count_exclude is deliberately absent here: the scanner records the raw
-        // child inventory and StructureChecker applies count_exclude at check time.
+        // count_exclude is deliberately absent here: the scanner records the child
+        // inventory and StructureChecker applies count_exclude at check time.
         let structure_scan_config = StructureScanConfig::builder()
             .scanner_exclude(exclude_patterns.to_vec())
+            .ignore_empty_dirs(config.structure.ignore_empty_dirs)
             .allowlist_rules(allowlist_rules)
             .global_allow_extensions(config.structure.allow_extensions.clone())
             .global_allow_files(config.structure.allow_files.clone())

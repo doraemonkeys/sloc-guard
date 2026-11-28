@@ -45,7 +45,7 @@ fn scan_inventory_drops_scanner_excluded_children() {
     let config = config_with(&["**/*.gen"], false);
     let ctx = context_rooted_at(dir.path(), &config);
 
-    let ScannedDirInventory::Populated(stats) =
+    let ScannedDirInventory::Active(stats) =
         scan_dir_inventory(&ctx, &dir.path().join("pkg"), Path::new("pkg")).unwrap()
     else {
         panic!("pkg survives the scan");
@@ -65,7 +65,7 @@ fn scan_inventory_drops_gitignored_children() {
     let config = config_with(&[], true);
     let ctx = context_rooted_at(dir.path(), &config);
 
-    let ScannedDirInventory::Populated(stats) =
+    let ScannedDirInventory::Active(stats) =
         scan_dir_inventory(&ctx, &dir.path().join("pkg"), Path::new("pkg")).unwrap()
     else {
         panic!("pkg survives the scan");
@@ -88,7 +88,7 @@ fn scan_inventory_reports_pruned_directory_as_excluded() {
 }
 
 #[test]
-fn scan_inventory_reports_empty_directory_as_empty() {
+fn scan_inventory_reports_empty_directory_as_no_visible_files() {
     let dir = TempDir::new().unwrap();
     std::fs::create_dir(dir.path().join("empty")).unwrap();
     let config = config_with(&[], false);
@@ -96,11 +96,11 @@ fn scan_inventory_reports_empty_directory_as_empty() {
 
     let result = scan_dir_inventory(&ctx, &dir.path().join("empty"), Path::new("empty")).unwrap();
 
-    assert_eq!(result, ScannedDirInventory::Empty);
+    assert_eq!(result, ScannedDirInventory::NoVisibleFiles);
 }
 
 #[test]
-fn scan_inventory_reports_directory_with_only_ignored_files_as_empty() {
+fn scan_inventory_reports_directory_with_only_ignored_files_as_no_visible_files() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join(".gitignore"), "*.log\n").unwrap();
     std::fs::create_dir(dir.path().join("logs")).unwrap();
@@ -110,7 +110,46 @@ fn scan_inventory_reports_directory_with_only_ignored_files_as_empty() {
 
     let result = scan_dir_inventory(&ctx, &dir.path().join("logs"), Path::new("logs")).unwrap();
 
-    assert_eq!(result, ScannedDirInventory::Empty);
+    assert_eq!(result, ScannedDirInventory::NoVisibleFiles);
+}
+
+#[test]
+fn scan_inventory_retains_empty_directory_when_ignore_empty_dirs_is_false() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir(dir.path().join("empty")).unwrap();
+    let mut config = config_with(&[], false);
+    config.structure.ignore_empty_dirs = false;
+    let ctx = context_rooted_at(dir.path(), &config);
+
+    let ScannedDirInventory::Active(stats) =
+        scan_dir_inventory(&ctx, &dir.path().join("empty"), Path::new("empty")).unwrap()
+    else {
+        panic!("empty dir should remain active when ignore_empty_dirs = false");
+    };
+
+    assert!(stats.files.is_empty());
+    assert!(stats.dirs.is_empty());
+    assert_eq!(stats.ignored_empty_dirs, 0);
+}
+
+#[test]
+fn scan_inventory_records_ignored_empty_child_dirs_on_parent() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join("pkg").join("active")).unwrap();
+    std::fs::create_dir_all(dir.path().join("pkg").join("empty1")).unwrap();
+    std::fs::create_dir_all(dir.path().join("pkg").join("empty2")).unwrap();
+    std::fs::write(dir.path().join("pkg").join("active").join("lib.rs"), "").unwrap();
+    let config = config_with(&[], false);
+    let ctx = context_rooted_at(dir.path(), &config);
+
+    let ScannedDirInventory::Active(stats) =
+        scan_dir_inventory(&ctx, &dir.path().join("pkg"), Path::new("pkg")).unwrap()
+    else {
+        panic!("pkg survives the scan");
+    };
+
+    assert_eq!(stats.dirs, vec![OsString::from("active")]);
+    assert_eq!(stats.ignored_empty_dirs, 2);
 }
 
 #[test]
@@ -125,8 +164,7 @@ fn scan_inventory_outside_config_root_scans_directory_as_own_root() {
     let ctx = context_rooted_at(&project, &config);
     let logical = ctx.project_paths().logical(&outside);
 
-    let ScannedDirInventory::Populated(stats) =
-        scan_dir_inventory(&ctx, &outside, &logical).unwrap()
+    let ScannedDirInventory::Active(stats) = scan_dir_inventory(&ctx, &outside, &logical).unwrap()
     else {
         panic!("outside directory is scanned as its own root");
     };
@@ -135,7 +173,7 @@ fn scan_inventory_outside_config_root_scans_directory_as_own_root() {
 }
 
 #[test]
-fn scan_inventory_outside_config_root_reports_empty_directory_as_empty() {
+fn scan_inventory_outside_config_root_reports_empty_directory_as_no_visible_files() {
     let workspace = TempDir::new().unwrap();
     let project = workspace.path().join("project");
     let outside = workspace.path().join("outside_empty");
@@ -147,5 +185,5 @@ fn scan_inventory_outside_config_root_reports_empty_directory_as_empty() {
 
     let result = scan_dir_inventory(&ctx, &outside, &logical).unwrap();
 
-    assert_eq!(result, ScannedDirInventory::Empty);
+    assert_eq!(result, ScannedDirInventory::NoVisibleFiles);
 }

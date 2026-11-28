@@ -12,9 +12,27 @@ use crate::scanner::TestConfigParams;
 fn scan_result_default() {
     let result = ScanResult::default();
     assert!(result.files.is_empty());
-    assert!(result.dir_stats.is_empty());
-    assert!(result.empty_dirs.is_empty());
+    assert!(result.directories.is_empty());
+    assert_eq!(result.ignored_empty_dir_count(), 0);
     assert!(result.allowlist_violations.is_empty());
+}
+
+#[test]
+fn structure_scan_config_defaults_ignore_empty_dirs_to_true() {
+    assert!(StructureScanConfig::default().ignore_empty_dirs);
+    assert!(
+        StructureScanConfig::builder()
+            .build()
+            .unwrap()
+            .ignore_empty_dirs
+    );
+    assert!(
+        !StructureScanConfig::builder()
+            .ignore_empty_dirs(false)
+            .build()
+            .unwrap()
+            .ignore_empty_dirs
+    );
 }
 
 // =============================================================================

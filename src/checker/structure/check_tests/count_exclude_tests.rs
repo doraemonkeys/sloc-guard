@@ -17,6 +17,7 @@ fn stats_with_children(files: &[&str], dirs: &[&str], depth: usize) -> DirStats 
     DirStats {
         files: files.iter().map(OsString::from).collect(),
         dirs: dirs.iter().map(OsString::from).collect(),
+        ignored_empty_dirs: 0,
         depth,
     }
 }
@@ -671,7 +672,7 @@ fn explain_path_qualified_pattern_reports_no_hits_elsewhere() {
 }
 
 #[test]
-fn explain_empty_directory_reports_no_counts_and_no_hits() {
+fn explain_no_visible_files_directory_reports_no_counts_and_no_hits() {
     let config = StructureConfig {
         max_files: Some(5),
         count_exclude: vec!["*.md".to_string()],
@@ -679,10 +680,35 @@ fn explain_empty_directory_reports_no_counts_and_no_hits() {
     };
     let checker = StructureChecker::new(&config).unwrap();
 
-    let explanation = checker.explain(&PathBuf::from("empty"), DirInventorySource::Empty);
+    let explanation = checker.explain(&PathBuf::from("empty"), DirInventorySource::NoVisibleFiles);
 
-    assert_eq!(explanation.inventory, DirInventory::Empty);
+    assert_eq!(explanation.inventory, DirInventory::NoVisibleFiles);
+    assert!(explanation.ignore_empty_dirs);
     assert!(explanation.count_exclude[0].hits.is_none());
+}
+
+#[test]
+fn explain_configured_scan_propagates_ignored_empty_dir_count() {
+    let config = StructureConfig {
+        max_dirs: Some(5),
+        ..Default::default()
+    };
+    let checker = StructureChecker::new(&config).unwrap();
+    let stats = DirStats {
+        files: vec!["lib.rs".into()],
+        dirs: vec!["active".into()],
+        ignored_empty_dirs: 3,
+        depth: 1,
+    };
+
+    let explanation = checker.explain(
+        &PathBuf::from("src"),
+        DirInventorySource::ConfiguredScan(&stats),
+    );
+    let counts = scanned_counts(&explanation);
+    assert_eq!(counts.raw_dir_count, 1);
+    assert_eq!(counts.effective_dir_count, 1);
+    assert_eq!(counts.ignored_empty_dir_count, 3);
 }
 
 #[test]

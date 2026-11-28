@@ -135,6 +135,82 @@ count_exclude = [".gitkeep"]
 }
 
 #[test]
+fn check_structure_enforces_empty_directories_when_ignore_empty_dirs_is_false() {
+    let fixture = TestFixture::new();
+    fixture.create_config(
+        r#"
+version = "2"
+
+[scanner]
+gitignore = false
+exclude = []
+
+[content]
+extensions = ["rs"]
+max_lines = 100
+
+[structure]
+max_dirs = 1
+deny_dirs = ["forbidden"]
+ignore_empty_dirs = false
+"#,
+    );
+    fixture.create_rust_file("src/valid/a.rs", 1);
+    fixture.create_dir("src/forbidden");
+
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args(["check", "src", "--no-sloc-cache"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("forbidden"));
+}
+
+#[test]
+fn check_verbose_reports_ignored_empty_directories_on_stderr() {
+    let fixture = TestFixture::new();
+    fixture.create_config(
+        r#"
+version = "2"
+
+[scanner]
+gitignore = false
+exclude = []
+
+[content]
+extensions = ["rs"]
+max_lines = 100
+
+[structure]
+max_dirs = 5
+"#,
+    );
+    fixture.create_rust_file("src/main.rs", 1);
+    fixture.create_dir("src/empty_one");
+
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args(["check", "src", "--no-sloc-cache", "-v"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Ignored 1 directory with no visible files.",
+        ))
+        .stderr(predicate::str::contains("ignore_empty_dirs = false"));
+
+    fixture.create_dir("src/empty_two");
+
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args(["check", "src", "--no-sloc-cache", "-v"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Ignored 2 directories with no visible files.",
+        ));
+}
+
+#[test]
 fn check_count_exclude_path_qualified_pattern_applies_through_real_scan() {
     // Drives a path-qualified count_exclude pattern through the production
     // scan -> rebase_logical_paths -> check pipeline: the pattern must exempt

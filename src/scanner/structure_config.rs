@@ -17,9 +17,10 @@ use super::{AllowlistRule, DirectoryPruner};
 /// Use with `StructureScanConfig::new()` in tests. Implements `Default` for easy
 /// struct update syntax: `TestConfigParams { field: value, ..Default::default() }`.
 #[cfg(test)]
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct TestConfigParams {
     pub scanner_exclude_patterns: Vec<String>,
+    pub ignore_empty_dirs: bool,
     pub allowlist_rules: Vec<AllowlistRule>,
     pub global_allow_extensions: Vec<String>,
     pub global_allow_files: Vec<String>,
@@ -30,8 +31,26 @@ pub struct TestConfigParams {
     pub global_deny_dirs: Vec<String>,
 }
 
+#[cfg(test)]
+impl Default for TestConfigParams {
+    fn default() -> Self {
+        Self {
+            scanner_exclude_patterns: Vec::new(),
+            ignore_empty_dirs: true,
+            allowlist_rules: Vec::new(),
+            global_allow_extensions: Vec::new(),
+            global_allow_files: Vec::new(),
+            global_allow_dirs: Vec::new(),
+            global_deny_extensions: Vec::new(),
+            global_deny_patterns: Vec::new(),
+            global_deny_files: Vec::new(),
+            global_deny_dirs: Vec::new(),
+        }
+    }
+}
+
 /// Configuration for structure-aware scanning.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct StructureScanConfig {
     /// Scanner exclude patterns (scanner.exclude) - skip entirely.
     pub scanner_exclude: GlobSet,
@@ -39,6 +58,8 @@ pub struct StructureScanConfig {
     /// scanner exclusions. Prefixes remain configuration-root-relative instead of being reduced
     /// to basenames, so `core/vendor/**` cannot prune `apps/vendor`.
     pub scanner_exclude_dir_names: Vec<String>,
+    /// Ignore directories whose subtrees contain no visible (non-excluded) files.
+    pub ignore_empty_dirs: bool,
     /// Allowlist rules from structure.rules with `allow_extensions`/`allow_patterns`.
     pub allowlist_rules: Vec<AllowlistRule>,
     /// Global allow extensions (e.g., ".rs", ".py") - allowlist mode.
@@ -71,10 +92,36 @@ pub struct StructureScanConfig {
     pub global_deny_dir_pattern_strs: Vec<String>,
 }
 
+impl Default for StructureScanConfig {
+    fn default() -> Self {
+        Self {
+            scanner_exclude: GlobSet::empty(),
+            scanner_exclude_dir_names: Vec::new(),
+            ignore_empty_dirs: true,
+            allowlist_rules: Vec::new(),
+            global_allow_extensions: Vec::new(),
+            global_allow_files: GlobSet::empty(),
+            global_allow_file_strs: Vec::new(),
+            global_allow_dirs: GlobSet::empty(),
+            global_allow_dir_strs: Vec::new(),
+            global_deny_extensions: Vec::new(),
+            global_deny_patterns: GlobSet::empty(),
+            global_deny_pattern_strs: Vec::new(),
+            global_deny_files: GlobSet::empty(),
+            global_deny_file_strs: Vec::new(),
+            global_deny_dir_basenames: GlobSet::empty(),
+            global_deny_dir_basename_strs: Vec::new(),
+            global_deny_dir_patterns: GlobSet::empty(),
+            global_deny_dir_pattern_strs: Vec::new(),
+        }
+    }
+}
+
 /// Builder for `StructureScanConfig`.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct StructureScanConfigBuilder {
     scanner_exclude_patterns: Vec<String>,
+    ignore_empty_dirs: bool,
     allowlist_rules: Vec<AllowlistRule>,
     global_allow_extensions: Vec<String>,
     global_allow_files: Vec<String>,
@@ -83,6 +130,23 @@ pub struct StructureScanConfigBuilder {
     global_deny_patterns: Vec<String>,
     global_deny_files: Vec<String>,
     global_deny_dirs: Vec<String>,
+}
+
+impl Default for StructureScanConfigBuilder {
+    fn default() -> Self {
+        Self {
+            scanner_exclude_patterns: Vec::new(),
+            ignore_empty_dirs: true,
+            allowlist_rules: Vec::new(),
+            global_allow_extensions: Vec::new(),
+            global_allow_files: Vec::new(),
+            global_allow_dirs: Vec::new(),
+            global_deny_extensions: Vec::new(),
+            global_deny_patterns: Vec::new(),
+            global_deny_files: Vec::new(),
+            global_deny_dirs: Vec::new(),
+        }
+    }
 }
 
 impl StructureScanConfigBuilder {
@@ -96,6 +160,13 @@ impl StructureScanConfigBuilder {
     #[must_use]
     pub fn scanner_exclude(mut self, patterns: Vec<String>) -> Self {
         self.scanner_exclude_patterns = patterns;
+        self
+    }
+
+    /// Configure whether directories with no visible files in their subtrees are ignored.
+    #[must_use]
+    pub const fn ignore_empty_dirs(mut self, ignore: bool) -> Self {
+        self.ignore_empty_dirs = ignore;
         self
     }
 
@@ -181,6 +252,7 @@ impl StructureScanConfig {
     pub fn new(params: TestConfigParams) -> Result<Self> {
         Self::builder()
             .scanner_exclude(params.scanner_exclude_patterns)
+            .ignore_empty_dirs(params.ignore_empty_dirs)
             .allowlist_rules(params.allowlist_rules)
             .global_allow_extensions(params.global_allow_extensions)
             .global_allow_files(params.global_allow_files)
@@ -239,6 +311,7 @@ impl StructureScanConfig {
         Ok(Self {
             scanner_exclude,
             scanner_exclude_dir_names,
+            ignore_empty_dirs: builder.ignore_empty_dirs,
             allowlist_rules: builder.allowlist_rules,
             global_allow_extensions: builder.global_allow_extensions,
             global_allow_files: global_allow_files_compiled,

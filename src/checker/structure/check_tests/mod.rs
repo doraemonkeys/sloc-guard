@@ -24,6 +24,7 @@ fn dir_stats(file_count: usize, dir_count: usize, depth: usize) -> DirStats {
         dirs: (0..dir_count)
             .map(|i| OsString::from(format!("dir_{i}")))
             .collect(),
+        ignored_empty_dirs: 0,
         depth,
     }
 }

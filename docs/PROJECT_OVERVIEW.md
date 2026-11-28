@@ -49,7 +49,7 @@ StatsConfig { report: StatsReportConfig }
 StatsReportConfig { exclude, top_count, breakdown_by, depth, trend_since }
 ContentConfig { extensions, max_lines, warn_threshold, warn_at, skip_comments, skip_blank, exclude, rules }
 ContentRule { pattern, max_lines, warn_threshold, warn_at, skip_comments, skip_blank, reason, expires }
-StructureConfig { max_files, max_dirs, max_depth, warn_threshold, warn_files_at, warn_dirs_at, warn_files_threshold, warn_dirs_threshold, count_exclude, deny_extensions, deny_patterns, deny_files, deny_dirs, allow_extensions, allow_files, allow_dirs, rules }
+StructureConfig { max_files, max_dirs, max_depth, warn_threshold, warn_files_at, warn_dirs_at, warn_files_threshold, warn_dirs_threshold, ignore_empty_dirs, count_exclude, deny_extensions, deny_patterns, deny_files, deny_dirs, allow_extensions, allow_files, allow_dirs, rules }
 StructureRule { scope, max_files, max_dirs, max_depth, relative_depth, warn_threshold, warn_files_at, warn_dirs_at, warn_files_threshold, warn_dirs_threshold, count_exclude, allow_extensions, allow_patterns, allow_files, allow_dirs, deny_extensions, deny_patterns, deny_files, deny_dirs, file_naming_pattern, siblings, reason, expires }
 SiblingRule::Directed { match_pattern, require, severity } | Group { group, severity }
 SiblingSeverity::Error | Warn
@@ -67,9 +67,9 @@ CheckResult::Passed { path, stats, raw_stats, limit, override_reason, violation_
           | Grandfathered { ... }
 ViolationCategory::Content | Structure { violation_type, triggering_rule }
 
-// Structure checking (scan records the raw child inventory; StructureChecker
+// Structure checking (scan records child inventory per directory; StructureChecker
 // derives effective counts at check time via global ∪ winning-rule count_exclude)
-DirStats { files, dirs, depth }
+DirStats { files, dirs, ignored_empty_dirs, depth }
 ViolationType::FileCount | DirCount | MaxDepth | DisallowedFile | DisallowedDirectory | DeniedFile { pattern_or_extension } | DeniedDirectory { pattern } | NamingConvention { expected_pattern } | MissingSibling { expected_sibling_pattern } | GroupIncomplete { group_patterns, missing_patterns }
 StructureViolation { path, violation_type, actual, limit, is_warning, override_reason, triggering_rule_pattern }
 
@@ -82,10 +82,10 @@ StructureRuleMatch::Rule { index, pattern, reason } | Default
 CountExcludeSource::Global | Rule { index, scope }
 CountExcludePattern { pattern, source, hits: Option<CountExcludeHits> }
 CountExcludeHits { files, dirs }
-StructureCounts { raw_file_count, raw_dir_count, effective_file_count, effective_dir_count }
-DirInventorySource::ConfiguredScan(&DirStats) | Empty | ExcludedFromScan | NotScanned   // explain input
-DirInventory::ConfiguredScan { counts } | Empty | ExcludedFromScan | NotScanned         // explain output; JSON "basis" tag
-StructureExplanation { path, matched_rule, effective_max_files, effective_max_dirs, effective_max_depth, warn_threshold, count_exclude, inventory, rule_chain }
+StructureCounts { raw_file_count, raw_dir_count, effective_file_count, effective_dir_count, ignored_empty_dir_count }
+DirInventorySource::ConfiguredScan(&DirStats) | NoVisibleFiles | ExcludedFromScan | NotScanned   // explain input
+DirInventory::ConfiguredScan { counts } | NoVisibleFiles | ExcludedFromScan | NotScanned         // explain output; JSON "basis" tag
+StructureExplanation { path, matched_rule, effective_max_files, effective_max_dirs, effective_max_depth, warn_threshold, ignore_empty_dirs, count_exclude, inventory, rule_chain }
 
 // Config Error Types
 ConfigSource::File { path } | Remote { url } | Preset { name }
@@ -134,8 +134,9 @@ FunctionParser: Rust, Go, Python, JS/TS, C/C++
 FileReader trait { read(), metadata() }
 RealFileReader
 FileScanner trait { scan(), scan_all(), scan_with_structure(), scan_all_with_structure() }
-ScanResult { files, dir_stats, empty_dirs, allowlist_violations }
-StructureScanConfig { scanner_exclude, scanner_exclude_dir_names (legacy name; complete terminal-`/**` directory-prefix globs), allowlist_rules, global_allow_*, global_deny_* }
+ScannedDir::Active(DirStats) | NoVisibleFiles
+ScanResult { files, directories: HashMap<PathBuf, ScannedDir>, allowlist_violations }
+StructureScanConfig { scanner_exclude, scanner_exclude_dir_names (legacy name; complete terminal-`/**` directory-prefix globs), ignore_empty_dirs, allowlist_rules, global_allow_*, global_deny_* }
 AllowlistRule { scope, allow_extensions, allow_patterns, allow_files, allow_dirs, deny_extensions, deny_patterns, deny_files, deny_dirs, naming_pattern_str }
 CompositeScanner
 CheckContext { registry, threshold_checker, structure_checker, structure_scan_config, scanner, file_reader }
@@ -173,12 +174,12 @@ CLI args → load_config() → [if --extends-policy=offline] use cache only, err
 → CheckContext::from_config(config, warn_threshold, exclude_patterns, use_gitignore)
    → creates injectable context with CompositeScanner + RealFileReader + StructureScanConfig
 → [if --files] Pure incremental mode: skip directory scan, use provided files, disable structure checks
-   [else] ctx.scanner.scan_all_with_structure(paths, structure_scan_config) → ScanResult { files, dir_stats, empty_dirs, allowlist_violations }
+   [else] ctx.scanner.scan_all_with_structure(paths, structure_scan_config) → ScanResult { files, directories, allowlist_violations }
    (single WalkDir traversal collects both file list AND directory statistics)
 → [if --baseline] load_baseline() | [if --diff] filter changed files
 → get_skip_settings_for_path() → per-file skip_comments/skip_blank
 → process_file_with_cache(ctx.file_reader) → ThresholdChecker::check() → CheckResult (parallel)
-→ [if !--files] StructureChecker::check(dir_stats) → StructureViolation (uses pre-collected stats, no traversal)
+→ [if !--files] StructureChecker::check_scanned(directories) → StructureViolation (uses pre-collected stats, no traversal)
 → merge allowlist_violations from ScanResult
 → [if baseline] mark Grandfathered | [if --update-baseline] save violations to baseline
 → [if --suggest] generate_split_suggestions()

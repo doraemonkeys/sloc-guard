@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use crate::config::{StructureConfig, UNLIMITED};
 use crate::error::Result;
 use crate::project::normalize_for_matching;
+use crate::scanner::ScannedDir;
 
 use super::explain::{
     CountExcludeHits, CountExcludePattern, CountExcludeSource, DirInventory, DirInventorySource,
@@ -42,6 +43,7 @@ pub struct StructureChecker {
     warn_dirs_at: Option<i64>,
     warn_files_threshold: Option<f64>,
     warn_dirs_threshold: Option<f64>,
+    ignore_empty_dirs: bool,
     rules: Vec<CompiledStructureRule>,
     sibling_rules: Vec<CompiledSiblingRule>,
     /// Global `structure.count_exclude` patterns, applied when deriving
@@ -75,6 +77,7 @@ impl StructureChecker {
             warn_dirs_at: config.warn_dirs_at,
             warn_files_threshold: config.warn_files_threshold,
             warn_dirs_threshold: config.warn_dirs_threshold,
+            ignore_empty_dirs: config.ignore_empty_dirs,
             rules,
             sibling_rules,
             count_exclude,
@@ -149,20 +152,41 @@ impl StructureChecker {
     /// Check directory stats against limits and return violations.
     ///
     /// Only directories are checked (files are not tracked in `dir_stats`).
-    /// Effective file/dir counts are derived from each directory's raw child
+    /// Effective file/dir counts are derived from each directory's child
     /// inventory by applying the union of global and winning-rule
     /// `count_exclude` patterns, then compared against applicable limits.
     /// Limits of `-1` (UNLIMITED) are skipped.
     #[must_use]
+    pub fn check(&self, dir_stats: &HashMap<PathBuf, DirStats>) -> Vec<StructureViolation> {
+        self.check_entries(dir_stats.iter())
+    }
+
+    /// Check scanned directory outcomes against limits, skipping directories
+    /// ignored as `ScannedDir::NoVisibleFiles`.
+    #[must_use]
+    pub fn check_scanned(
+        &self,
+        directories: &HashMap<PathBuf, ScannedDir>,
+    ) -> Vec<StructureViolation> {
+        self.check_entries(
+            directories
+                .iter()
+                .filter_map(|(path, dir)| dir.stats().map(|stats| (path, stats))),
+        )
+    }
+
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         clippy::cast_precision_loss
     )] // Limits are validated to be non-negative (if not UNLIMITED), so casting is safe.
-    pub fn check(&self, dir_stats: &HashMap<PathBuf, DirStats>) -> Vec<StructureViolation> {
+    fn check_entries<'a>(
+        &self,
+        entries: impl IntoIterator<Item = (&'a PathBuf, &'a DirStats)>,
+    ) -> Vec<StructureViolation> {
         let mut violations = Vec::new();
 
-        for (path, stats) in dir_stats {
+        for (path, stats) in entries {
             let limits = self.resolve_limits(path);
             let (file_count, dir_count) =
                 self.effective_counts_for(path, stats, limits.count_exclude);
@@ -631,10 +655,11 @@ impl StructureChecker {
                         raw_dir_count: stats.dirs.len(),
                         effective_file_count,
                         effective_dir_count,
+                        ignored_empty_dir_count: stats.ignored_empty_dirs,
                     },
                 }
             }
-            DirInventorySource::Empty => DirInventory::Empty,
+            DirInventorySource::NoVisibleFiles => DirInventory::NoVisibleFiles,
             DirInventorySource::ExcludedFromScan => DirInventory::ExcludedFromScan,
             DirInventorySource::NotScanned => DirInventory::NotScanned,
         };
@@ -647,6 +672,7 @@ impl StructureChecker {
             effective_max_depth: limits.max_depth,
             warn_threshold: limits.warn_threshold.unwrap_or(DEFAULT_WARN_THRESHOLD),
             override_reason,
+            ignore_empty_dirs: self.ignore_empty_dirs,
             count_exclude,
             inventory,
             rule_chain,

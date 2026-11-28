@@ -114,7 +114,7 @@ fn composite_scanner_scan_with_structure_without_gitignore() {
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
     assert_eq!(result.files.len(), 1);
-    assert!(result.dir_stats.contains_key(&src_dir));
+    assert!(result.dir_stats(&src_dir).is_some());
 }
 
 #[test]

@@ -69,14 +69,14 @@ fn default_scanner_config_excludes_git_directory() {
         "No files from .git should be in scan results"
     );
 
-    // .git should not appear in dir_stats
+    // .git should not appear in directories
     assert!(
-        !result.dir_stats.contains_key(&git_dir),
-        ".git directory should not be in dir_stats"
+        !result.directories.contains_key(&git_dir),
+        ".git directory should not be in directories"
     );
     assert!(
-        !result.dir_stats.contains_key(&objects_dir),
-        ".git/objects directory should not be in dir_stats"
+        !result.directories.contains_key(&objects_dir),
+        ".git/objects directory should not be in directories"
     );
 
     // Normal files should be found
@@ -84,7 +84,7 @@ fn default_scanner_config_excludes_git_directory() {
     assert!(result.files.iter().any(|f| f.ends_with("Cargo.toml")));
 
     // Root should only count src as subdirectory, not .git
-    let root_stats = result.dir_stats.get(temp_dir.path());
+    let root_stats = result.dir_stats(temp_dir.path());
     assert!(root_stats.is_some());
     assert_eq!(
         root_stats.unwrap().dirs.len(),
@@ -127,12 +127,12 @@ fn scan_with_structure_scanner_exclude_prunes_directory_subtree() {
     assert_eq!(result.files.len(), 1);
     assert!(result.files[0].ends_with("main.rs"));
 
-    // .git directory should NOT be in dir_stats (not traversed)
-    assert!(!result.dir_stats.contains_key(&git_dir));
-    assert!(!result.dir_stats.contains_key(&objects_dir));
+    // .git directory should NOT be in directories (not traversed)
+    assert!(!result.directories.contains_key(&git_dir));
+    assert!(!result.directories.contains_key(&objects_dir));
 
     // Root dir should NOT count .git as a subdirectory
-    let root_stats = result.dir_stats.get(temp_dir.path());
+    let root_stats = result.dir_stats(temp_dir.path());
     assert!(root_stats.is_none() || root_stats.unwrap().dirs.is_empty());
 }
 
@@ -166,12 +166,12 @@ fn scan_with_structure_scanner_exclude_dotgit_pattern() {
     assert_eq!(result.files.len(), 1);
     assert!(result.files[0].ends_with("main.rs"));
 
-    // .git not in stats
-    assert!(!result.dir_stats.contains_key(&git_dir));
+    // .git not in directories
+    assert!(!result.directories.contains_key(&git_dir));
 
     // src is in stats
-    assert!(result.dir_stats.contains_key(&src_dir));
-    assert_eq!(result.dir_stats[&src_dir].files.len(), 1);
+    assert!(result.dir_stats(&src_dir).is_some());
+    assert_eq!(result.dir_stats(&src_dir).unwrap().files.len(), 1);
 }
 
 #[test]
@@ -206,9 +206,9 @@ fn scan_with_structure_scanner_exclude_multiple_patterns() {
         .unwrap();
 
     assert_eq!(result.files.len(), 1);
-    assert!(!result.dir_stats.contains_key(&git_dir));
-    assert!(!result.dir_stats.contains_key(&target_dir));
-    assert!(!result.dir_stats.contains_key(&node_modules));
+    assert!(!result.directories.contains_key(&git_dir));
+    assert!(!result.directories.contains_key(&target_dir));
+    assert!(!result.directories.contains_key(&node_modules));
 }
 
 #[test]
@@ -235,7 +235,7 @@ fn scan_with_structure_gitignore_scanner_exclude_prunes_directory() {
 
     assert_eq!(result.files.len(), 1);
     assert!(result.files[0].ends_with("main.rs"));
-    assert!(!result.dir_stats.contains_key(&excluded_dir));
+    assert!(!result.directories.contains_key(&excluded_dir));
 }
 
 #[test]
@@ -261,7 +261,7 @@ fn scan_with_structure_excluded_dir_not_counted_in_parent_stats() {
         .unwrap();
 
     // Root should only record src as subdirectory, not .git
-    let root_stats = result.dir_stats.get(temp_dir.path());
+    let root_stats = result.dir_stats(temp_dir.path());
     assert!(root_stats.is_some());
     assert_eq!(root_stats.unwrap().dirs.len(), 1);
 }
@@ -298,8 +298,8 @@ fn unrooted_absolute_scan_prunes_only_the_anchored_directory_prefix() {
             .iter()
             .any(|path| path.ends_with("retained.rs"))
     );
-    assert!(!result.dir_stats.contains_key(&excluded));
-    assert!(result.dir_stats.contains_key(&retained));
+    assert!(!result.directories.contains_key(&excluded));
+    assert!(result.dir_stats(&retained).is_some());
 }
 
 #[test]
@@ -334,8 +334,8 @@ fn dot_prefixed_directory_exclusion_is_anchored_to_the_scan_root() {
             .iter()
             .any(|path| path.ends_with("retained.rs"))
     );
-    assert!(!result.dir_stats.contains_key(&excluded));
-    assert!(result.dir_stats.contains_key(&retained));
+    assert!(!result.directories.contains_key(&excluded));
+    assert!(result.dir_stats(&retained).is_some());
 }
 
 #[test]
@@ -358,7 +358,7 @@ fn non_recursive_file_glob_does_not_prune_its_parent_directory() {
 
     assert!(!result.files.iter().any(|path| path.ends_with("a.rs")));
     assert!(result.files.iter().any(|path| path.ends_with("x.rs")));
-    assert!(result.dir_stats.contains_key(&vendor));
+    assert!(result.dir_stats(&vendor).is_some());
 }
 
 #[test]
@@ -395,5 +395,10 @@ fn unrooted_relative_scan_retains_identity_path_compatibility() {
             .iter()
             .any(|path| path.ends_with("retained.rs"))
     );
-    assert!(!result.dir_stats.keys().any(|path| path.ends_with("vendor")));
+    assert!(
+        !result
+            .directories
+            .keys()
+            .any(|path| path.ends_with("vendor"))
+    );
 }

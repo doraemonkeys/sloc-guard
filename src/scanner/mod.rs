@@ -13,36 +13,108 @@ pub use structure_config::StructureScanConfig;
 #[cfg(test)]
 pub use structure_config::TestConfigParams;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::checker::{DirStats, StructureViolation};
 use crate::error::Result;
 use crate::project::{ProjectPaths, UNROOTED_PROJECT_PATHS};
 
+/// Outcome for a directory reached during structure-aware scanning
+/// (not pruned by `scanner.exclude`, `.gitignore`, or symlink handling).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScannedDir {
+    /// Directory is evaluated by structure checks.
+    ///
+    /// When `ignore_empty_dirs` is enabled, only directories whose subtrees
+    /// contain at least one visible file reach this state; any immediate child
+    /// directories omitted as empty are tallied in `DirStats::ignored_empty_dirs`.
+    Active(DirStats),
+    /// Directory was reached by the scan, but its subtree contained no visible
+    /// files (physically empty, symlink-only, or all files excluded by `.gitignore`
+    /// / `scanner.exclude`), so structure checks ignore it.
+    NoVisibleFiles,
+}
+
+impl ScannedDir {
+    /// Return the directory inventory if this directory is active for structure checks.
+    #[must_use]
+    pub const fn stats(&self) -> Option<&DirStats> {
+        match self {
+            Self::Active(stats) => Some(stats),
+            Self::NoVisibleFiles => None,
+        }
+    }
+
+    /// Return `true` if this directory was ignored because its subtree has no visible files.
+    #[must_use]
+    pub const fn is_no_visible_files(&self) -> bool {
+        matches!(self, Self::NoVisibleFiles)
+    }
+}
+
 /// Result of unified directory scan with structure stats.
 #[derive(Debug, Clone, Default)]
 pub struct ScanResult {
     /// All file paths discovered during scanning.
     pub files: Vec<PathBuf>,
-    /// Directory statistics: raw immediate child inventory and depth for
-    /// populated directories (those with at least one visible file in their subtree).
-    pub dir_stats: HashMap<PathBuf, DirStats>,
-    /// Directories reached by the scan (not pruned by `scanner.exclude` or `.gitignore`)
-    /// that were omitted from `dir_stats` because their subtrees contain no visible files.
-    pub empty_dirs: HashSet<PathBuf>,
+    /// Directories reached by the scan, keyed by path.
+    ///
+    /// Storing active and ignored-empty directories in a single map makes
+    /// overlapping membership unrepresentable at the type level.
+    pub directories: HashMap<PathBuf, ScannedDir>,
     /// Allowlist violations detected during scanning.
     pub allowlist_violations: Vec<StructureViolation>,
 }
 
 impl ScanResult {
-    /// Merge another scan result into this one, keeping `dir_stats` and `empty_dirs` disjoint.
+    /// Look up active directory stats for `path`, if it survived empty-directory pruning.
+    #[must_use]
+    pub fn dir_stats(&self, path: &Path) -> Option<&DirStats> {
+        self.directories.get(path).and_then(ScannedDir::stats)
+    }
+
+    /// Return `true` if `path` was reached by the scan but ignored as having no visible files.
+    #[must_use]
+    pub fn has_no_visible_files(&self, path: &Path) -> bool {
+        self.directories
+            .get(path)
+            .is_some_and(ScannedDir::is_no_visible_files)
+    }
+
+    /// Iterate over all active (non-ignored) directories and their stats.
+    pub fn active_dirs(&self) -> impl Iterator<Item = (&PathBuf, &DirStats)> {
+        self.directories
+            .iter()
+            .filter_map(|(path, dir)| dir.stats().map(|stats| (path, stats)))
+    }
+
+    /// Count directories reached by the scan that were ignored because their subtrees
+    /// contained no visible files.
+    #[must_use]
+    pub fn ignored_empty_dir_count(&self) -> usize {
+        self.directories
+            .values()
+            .filter(|dir| dir.is_no_visible_files())
+            .count()
+    }
+
+    /// Insert a directory outcome, preserving `Active` if either scan saw visible files.
+    fn insert_directory(target: &mut HashMap<PathBuf, ScannedDir>, path: PathBuf, dir: ScannedDir) {
+        match (target.get(&path), &dir) {
+            (Some(ScannedDir::Active(_)), ScannedDir::NoVisibleFiles) => {}
+            _ => {
+                target.insert(path, dir);
+            }
+        }
+    }
+
+    /// Merge another scan result into this one.
     pub(crate) fn merge(&mut self, other: Self) {
         self.files.extend(other.files);
-        self.dir_stats.extend(other.dir_stats);
-        self.empty_dirs.extend(other.empty_dirs);
-        self.empty_dirs
-            .retain(|path| !self.dir_stats.contains_key(path));
+        for (path, dir) in other.directories {
+            Self::insert_directory(&mut self.directories, path, dir);
+        }
         self.allowlist_violations.extend(other.allowlist_violations);
     }
 
@@ -55,21 +127,17 @@ impl ScanResult {
             *file = project_paths.logical(file);
         }
 
-        self.dir_stats = std::mem::take(&mut self.dir_stats)
-            .into_iter()
-            .map(|(path, mut stats)| {
-                let logical = project_paths.logical(&path);
-                if project_paths.config_root().is_some() {
-                    stats.depth = project_paths.logical_depth(&path);
-                }
-                (logical, stats)
-            })
-            .collect();
-
-        self.empty_dirs = std::mem::take(&mut self.empty_dirs)
-            .into_iter()
-            .map(|path| project_paths.logical(&path))
-            .collect();
+        let mut rebased = HashMap::with_capacity(self.directories.len());
+        for (path, mut dir) in std::mem::take(&mut self.directories) {
+            let logical = project_paths.logical(&path);
+            if let ScannedDir::Active(ref mut stats) = dir
+                && project_paths.config_root().is_some()
+            {
+                stats.depth = project_paths.logical_depth(&path);
+            }
+            Self::insert_directory(&mut rebased, logical, dir);
+        }
+        self.directories = rebased;
 
         for violation in &mut self.allowlist_violations {
             violation.path = project_paths.logical(&violation.path);

@@ -579,7 +579,7 @@ impl SiblingRequire {
 }
 
 /// Configuration for directory structure limits.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct StructureConfig {
     /// Global default limit for files per directory.
@@ -624,6 +624,13 @@ pub struct StructureConfig {
     /// Example: `max_dirs=10`, `warn_dirs_threshold=0.5` → warns at 5 directories.
     #[serde(default)]
     pub warn_dirs_threshold: Option<f64>,
+
+    /// Ignore directories whose subtrees contain no visible (non-excluded) files
+    /// when evaluating structure limits and directory allow/deny policies.
+    /// Default: `true` (matches Git semantics; add `.gitkeep` to track an empty dir).
+    /// Set to `false` to enforce structure rules on empty directories as well.
+    #[serde(default = "default_true")]
+    pub ignore_empty_dirs: bool,
 
     /// Glob patterns for items not counted in structure limits (e.g., "*.md", ".gitkeep").
     /// These items are still visible but don't count toward file/dir quotas.
@@ -671,6 +678,31 @@ pub struct StructureConfig {
     /// Per-directory rules that override global limits.
     #[serde(default)]
     pub rules: Vec<StructureRule>,
+}
+
+impl Default for StructureConfig {
+    fn default() -> Self {
+        Self {
+            max_files: None,
+            max_dirs: None,
+            max_depth: None,
+            warn_threshold: None,
+            warn_files_at: None,
+            warn_dirs_at: None,
+            warn_files_threshold: None,
+            warn_dirs_threshold: None,
+            ignore_empty_dirs: true,
+            count_exclude: Vec::new(),
+            deny_extensions: Vec::new(),
+            deny_patterns: Vec::new(),
+            deny_files: Vec::new(),
+            deny_dirs: Vec::new(),
+            allow_files: Vec::new(),
+            allow_dirs: Vec::new(),
+            allow_extensions: Vec::new(),
+            rules: Vec::new(),
+        }
+    }
 }
 
 impl StructureConfig {

@@ -175,3 +175,23 @@ fn format_config_text_omits_empty_stats_report() {
     // Default config has no stats.report settings, so section should be omitted
     assert!(!output.contains("[stats.report]"));
 }
+
+#[test]
+fn format_config_text_shows_ignore_empty_dirs_when_disabled() {
+    let mut config = Config::default();
+    assert!(config.structure.ignore_empty_dirs);
+    assert!(!format_config_text(&config).contains("ignore_empty_dirs"));
+
+    config.structure.max_files = Some(20);
+    config.structure.max_dirs = Some(10);
+    config.structure.max_depth = Some(4);
+    config.structure.warn_threshold = Some(0.8);
+    config.structure.ignore_empty_dirs = false;
+    let output = format_config_text(&config);
+    assert!(output.contains("[structure]"));
+    assert!(output.contains("max_files = 20"));
+    assert!(output.contains("max_dirs = 10"));
+    assert!(output.contains("max_depth = 4"));
+    assert!(output.contains("warn_threshold = 0.8"));
+    assert!(output.contains("ignore_empty_dirs = false"));
+}

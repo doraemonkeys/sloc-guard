@@ -146,24 +146,27 @@ pub struct StructureCounts {
     pub raw_dir_count: usize,
     pub effective_file_count: usize,
     pub effective_dir_count: usize,
+    /// Immediate child directories omitted from `raw_dir_count` because their
+    /// subtrees contained no visible files (when `ignore_empty_dirs` is enabled).
+    pub ignored_empty_dir_count: usize,
 }
 
 /// Child inventory supplied to [`crate::checker::StructureChecker::explain`].
 ///
 /// The CLI inventories a directory by scanning under the loaded
 /// configuration's exclusion regime (`scanner.exclude`, gitignore, no-follow
-/// symlink handling) — the same regime `check` scans under. Check-time CLI
-/// flags (`--exclude`, `--no-gitignore`, scan roots) can still change what
-/// `check` sees; that residual divergence is not knowable from configuration
-/// and is labeled, not resolved, in the output.
+/// symlink handling, and optional empty-directory pruning) — the same regime
+/// `check` scans under. Check-time CLI flags (`--exclude`, `--no-gitignore`,
+/// scan roots) can still change what `check` sees; that residual divergence is
+/// not knowable from configuration and is labeled, not resolved, in the output.
 #[derive(Debug, Clone, Copy)]
 pub enum DirInventorySource<'a> {
     /// Roster produced by the config-driven scan.
     ConfiguredScan(&'a super::DirStats),
     /// The config-driven scan reached this directory, but its subtree has no
-    /// visible files (either physically empty or all files are excluded by
+    /// visible files (physically empty, symlink-only, or all files excluded by
     /// `scanner.exclude` / `.gitignore`), so `check` ignores it.
-    Empty,
+    NoVisibleFiles,
     /// The config-driven scan never reaches this directory (scanner.exclude,
     /// gitignore, or symlink handling prunes it), so `check` has nothing to
     /// count here.
@@ -182,8 +185,9 @@ pub enum DirInventorySource<'a> {
 pub enum DirInventory {
     /// Counts measured from the config-driven scan's roster.
     ConfiguredScan { counts: StructureCounts },
-    /// The directory subtree contains no visible files, so `check` ignores it.
-    Empty,
+    /// The directory subtree contains no visible files (empty or all files
+    /// excluded), so `check` ignores it.
+    NoVisibleFiles,
     /// The config-driven scan excludes this directory; `check` does not
     /// evaluate limits for it under this configuration.
     ExcludedFromScan,
@@ -225,6 +229,8 @@ pub struct StructureExplanation {
     pub warn_threshold: f64,
     /// Override reason if applicable
     pub override_reason: Option<String>,
+    /// Whether directories with no visible files are ignored (`structure.ignore_empty_dirs`)
+    pub ignore_empty_dirs: bool,
     /// Active count-exclusion patterns: the global set first, then the
     /// winning rule's (their union defines the counting caliber)
     pub count_exclude: Vec<CountExcludePattern>,

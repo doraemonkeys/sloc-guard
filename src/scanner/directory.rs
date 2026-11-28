@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 use super::{DirectoryPruner, FileFilter, FileScanner};
-use super::{ScanResult, StructureScanConfig};
+use super::{ScanResult, ScannedDir, StructureScanConfig};
 use crate::checker::{DirStats, StructureViolation};
 use crate::error::Result;
 use crate::project::{ProjectPaths, normalize_for_matching};
@@ -531,33 +531,49 @@ impl<'a> StructureScanState<'a> {
         populated
     }
 
-    fn finalize(mut self) -> ScanResult {
-        let populated = self.collect_populated_dirs();
-        let mut empty_dirs = HashSet::new();
-
-        self.dir_entries.retain(|path, _| {
-            if populated.contains(path) {
-                true
-            } else {
-                empty_dirs.insert(path.clone());
-                false
-            }
-        });
-
-        for (dir_path, stats) in &mut self.dir_entries {
-            stats
-                .dirs
-                .retain(|name| populated.contains(&dir_path.join(name)));
+    const fn ignore_empty_dirs(&self) -> bool {
+        match self.structure_config {
+            Some(cfg) => cfg.ignore_empty_dirs,
+            None => true,
         }
+    }
 
-        for dir_path in std::mem::take(&mut self.visited_dirs) {
-            if populated.contains(&dir_path) {
+    fn finalize(mut self) -> ScanResult {
+        if self.ignore_empty_dirs() {
+            let populated = self.collect_populated_dirs();
+            let mut directories = HashMap::with_capacity(self.dir_entries.len());
+
+            for (dir_path, mut stats) in std::mem::take(&mut self.dir_entries) {
+                if populated.contains(&dir_path) {
+                    let raw_child_dirs = stats.dirs.len();
+                    stats
+                        .dirs
+                        .retain(|name| populated.contains(&dir_path.join(name)));
+                    stats.ignored_empty_dirs = raw_child_dirs - stats.dirs.len();
+                    directories.insert(dir_path, ScannedDir::Active(stats));
+                } else {
+                    directories.insert(dir_path, ScannedDir::NoVisibleFiles);
+                }
+            }
+
+            for dir_path in std::mem::take(&mut self.visited_dirs) {
+                if populated.contains(&dir_path) {
+                    self.check_directory_allowlist_violations(&dir_path);
+                }
+            }
+
+            self.result.directories = directories;
+        } else {
+            self.result.directories = std::mem::take(&mut self.dir_entries)
+                .into_iter()
+                .map(|(dir_path, stats)| (dir_path, ScannedDir::Active(stats)))
+                .collect();
+
+            for dir_path in std::mem::take(&mut self.visited_dirs) {
                 self.check_directory_allowlist_violations(&dir_path);
             }
         }
 
-        self.result.dir_stats = self.dir_entries;
-        self.result.empty_dirs = empty_dirs;
         self.result
     }
 }

@@ -179,25 +179,7 @@ pub(crate) fn format_config_text(config: &Config) -> String {
     }
 
     // Structure section (if configured)
-    if config.structure.max_files.is_some()
-        || config.structure.max_dirs.is_some()
-        || config.structure.max_depth.is_some()
-        || !config.structure.rules.is_empty()
-    {
-        output.push_str("\n[structure]\n");
-        if let Some(max_files) = config.structure.max_files {
-            let _ = writeln!(output, "  max_files = {max_files}");
-        }
-        if let Some(max_dirs) = config.structure.max_dirs {
-            let _ = writeln!(output, "  max_dirs = {max_dirs}");
-        }
-        if let Some(max_depth) = config.structure.max_depth {
-            let _ = writeln!(output, "  max_depth = {max_depth}");
-        }
-        if let Some(warn_threshold) = config.structure.warn_threshold {
-            let _ = writeln!(output, "  warn_threshold = {warn_threshold}");
-        }
-    }
+    format_structure_config_text(&config.structure, &mut output);
 
     // SARIF section (severity floor for Code Scanning output)
     output.push_str("\n[sarif]\n");
@@ -241,6 +223,36 @@ pub(crate) fn format_config_text(config: &Config) -> String {
     }
 
     output
+}
+
+fn format_structure_config_text(structure: &crate::config::StructureConfig, output: &mut String) {
+    use std::fmt::Write;
+
+    if structure.max_files.is_none()
+        && structure.max_dirs.is_none()
+        && structure.max_depth.is_none()
+        && structure.rules.is_empty()
+        && structure.ignore_empty_dirs
+    {
+        return;
+    }
+
+    output.push_str("\n[structure]\n");
+    if let Some(max_files) = structure.max_files {
+        let _ = writeln!(output, "  max_files = {max_files}");
+    }
+    if let Some(max_dirs) = structure.max_dirs {
+        let _ = writeln!(output, "  max_dirs = {max_dirs}");
+    }
+    if let Some(max_depth) = structure.max_depth {
+        let _ = writeln!(output, "  max_depth = {max_depth}");
+    }
+    if let Some(warn_threshold) = structure.warn_threshold {
+        let _ = writeln!(output, "  warn_threshold = {warn_threshold}");
+    }
+    if !structure.ignore_empty_dirs {
+        output.push_str("  ignore_empty_dirs = false\n");
+    }
 }
 
 #[cfg(test)]

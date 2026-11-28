@@ -33,8 +33,9 @@ use crate::commands::context::{
     CheckContext, color_choice_to_mode, load_cache, load_config, resolve_config_root,
     resolve_exclude_patterns, save_cache, write_output,
 };
-use crate::output::ColorMode;
+use crate::output::{ColorMode, ErrorOutput};
 use crate::project::ProjectPaths;
+use crate::scanner::ScanResult;
 
 /// Options for running a check with injected context.
 ///
@@ -328,15 +329,15 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
         results.extend(allowlist_results);
     }
 
-    // 5. Run structure checks if enabled (using pre-collected dir_stats from unified scan)
+    // 5. Run structure checks if enabled (using pre-collected dir inventory from unified scan)
     // Skip in pure incremental mode (--files) since no directory scan was performed
     if !skip_structure_checks
         && let Some(ref scan_result) = scan_result
         && let Some(ref structure_checker) = ctx.structure_checker
         && structure_checker.is_enabled()
     {
-        // Use dir_stats collected during unified scan
-        let violations = structure_checker.check(&scan_result.dir_stats);
+        // Use active directory entries collected during unified scan
+        let violations = structure_checker.check_scanned(&scan_result.directories);
         let structure_results: Vec<_> = violations
             .iter()
             .map(structure_violation_to_check_result)
@@ -350,6 +351,10 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
             .map(structure_violation_to_check_result)
             .collect();
         results.extend(sibling_results);
+    }
+
+    if !skip_structure_checks && let Some(ref scan_result) = scan_result {
+        print_ignored_empty_dirs_notice(scan_result, config, cli);
     }
 
     // 6. Save cache if not disabled (errors are non-critical)
@@ -440,4 +445,30 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
     }
 
     Ok(exit_code)
+}
+
+/// Emit a verbose stderr notice when empty directories were ignored during structure checks.
+fn print_ignored_empty_dirs_notice(
+    scan_result: &ScanResult,
+    config: &crate::config::Config,
+    cli: &Cli,
+) {
+    if cli.quiet || cli.verbose == 0 || !config.structure.is_enabled() {
+        return;
+    }
+    let ignored = scan_result.ignored_empty_dir_count();
+    if ignored == 0 {
+        return;
+    }
+    let noun = if ignored == 1 {
+        "directory"
+    } else {
+        "directories"
+    };
+    let color_mode = color_choice_to_mode(cli.color);
+    ErrorOutput::new(color_mode).print_info_with_detail(
+        &format!("Ignored {ignored} {noun} with no visible files."),
+        None,
+        Some("Set `ignore_empty_dirs = false` under `[structure]` to include empty directories"),
+    );
 }
