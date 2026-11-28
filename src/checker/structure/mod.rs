@@ -619,10 +619,7 @@ impl StructureChecker {
 
         let mut count_exclude = self.build_count_exclude_entries(last_matching_rule_idx);
         let inventory = match inventory {
-            DirInventorySource::ConfiguredScan {
-                stats,
-                ignore_empty_dirs,
-            } => {
+            DirInventorySource::ConfiguredScan(stats) => {
                 Self::record_count_exclude_hits(
                     path,
                     stats,
@@ -638,9 +635,8 @@ impl StructureChecker {
                         raw_dir_count: stats.dirs.len(),
                         effective_file_count,
                         effective_dir_count,
-                        ignored_empty_dir_count: stats.ignored_empty_dirs,
                     },
-                    ignore_empty_dirs,
+                    empty_dir_pruning: stats.empty_dir_pruning,
                 }
             }
             DirInventorySource::Empty => DirInventory::Empty,

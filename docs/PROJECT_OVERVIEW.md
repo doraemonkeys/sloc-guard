@@ -69,7 +69,8 @@ ViolationCategory::Content | Structure { violation_type, triggering_rule }
 
 // Structure checking (scan records child inventory per directory; StructureChecker
 // derives effective counts at check time via global ∪ winning-rule count_exclude)
-DirStats { files, dirs, ignored_empty_dirs, depth }
+EmptyDirPruning::Disabled | Enabled { ignored_empty_dirs }   // JSON "mode" tag
+DirStats { files, dirs, empty_dir_pruning, depth }
 ViolationType::FileCount | DirCount | MaxDepth | DisallowedFile | DisallowedDirectory | DeniedFile { pattern_or_extension } | DeniedDirectory { pattern } | NamingConvention { expected_pattern } | MissingSibling { expected_sibling_pattern } | GroupIncomplete { group_patterns, missing_patterns }
 StructureViolation { path, violation_type, actual, limit, is_warning, override_reason, triggering_rule_pattern }
 
@@ -82,9 +83,9 @@ StructureRuleMatch::Rule { index, pattern, reason } | Default
 CountExcludeSource::Global | Rule { index, scope }
 CountExcludePattern { pattern, source, hits: Option<CountExcludeHits> }
 CountExcludeHits { files, dirs }
-StructureCounts { raw_file_count, raw_dir_count, effective_file_count, effective_dir_count, ignored_empty_dir_count }
-DirInventorySource::ConfiguredScan { stats, ignore_empty_dirs } | Empty | AllEntriesExcluded | ExcludedFromScan | NotScanned   // explain input
-DirInventory::ConfiguredScan { counts, ignore_empty_dirs } | Empty | AllEntriesExcluded | ExcludedFromScan | NotScanned         // explain output; JSON "basis" tag
+StructureCounts { raw_file_count, raw_dir_count, effective_file_count, effective_dir_count }
+DirInventorySource::ConfiguredScan(&DirStats) | Empty | AllEntriesExcluded | ExcludedFromScan | NotScanned   // explain input
+DirInventory::ConfiguredScan { counts, empty_dir_pruning } | Empty | AllEntriesExcluded | ExcludedFromScan | NotScanned   // explain output; JSON "basis" tag
 StructureExplanation { path, matched_rule, effective_max_files, effective_max_dirs, effective_max_depth, warn_threshold, count_exclude, inventory, rule_chain }
 
 // Config Error Types

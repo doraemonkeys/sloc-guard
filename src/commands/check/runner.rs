@@ -500,12 +500,17 @@ const fn dir_noun(count: usize) -> &'static str {
 /// When zero active directories remain and at least one physically empty directory was ignored,
 /// text output announces the skip even without `-v` so ad-hoc checks on empty (or mixed
 /// empty/excluded-only) directory trees do not silently look like passing structure rules.
+///
+/// Unlike [`crate::commands::config_notice::select_config_notice`], the zero-active notice
+/// intentionally does not require `stderr_is_terminal`: non-interactive CI text logs should
+/// still surface that zero directory checks ran, while structured output formats (`--format
+/// json`/SARIF/etc.) stay clean unless `-v` is explicitly requested.
 #[must_use]
 pub fn select_ignored_dirs_notice(
-    structure_enabled: bool,
+    checks_directories: bool,
     input: IgnoredDirsNoticeInput,
 ) -> Option<IgnoredDirsNotice> {
-    if input.quiet || !structure_enabled {
+    if input.quiet || !checks_directories {
         return None;
     }
 
@@ -574,7 +579,7 @@ fn print_ignored_dirs_notice(
         EmptyDirsHintMode::CliOrConfig
     };
     let notice = select_ignored_dirs_notice(
-        config.structure.is_enabled(),
+        config.structure.checks_directories(),
         IgnoredDirsNoticeInput {
             has_active_dirs: scan_result.has_active_dirs(),
             ignored_empty: scan_result.total_ignored_empty_dirs(),

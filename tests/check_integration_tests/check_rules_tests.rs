@@ -331,6 +331,34 @@ fn check_all_empty_dirs_emits_notice_without_verbose_in_text_mode() {
 }
 
 #[test]
+fn check_file_only_structure_policy_does_not_emit_empty_dir_notice() {
+    let fixture = TestFixture::new();
+    fixture.create_config(
+        r#"
+version = "2"
+
+[structure]
+deny_extensions = [".exe"]
+"#,
+    );
+    fixture.create_dir("empty_target");
+
+    // File-only structure policies cannot be affected by ignore_empty_dirs,
+    // so neither default nor verbose mode should suggest disabling it.
+    for extra in [&[][..], &["-v"][..]] {
+        let mut args = vec!["check", "empty_target", "--no-sloc-cache"];
+        args.extend_from_slice(extra);
+        sloc_guard!()
+            .current_dir(fixture.path())
+            .args(&args)
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("ignore_empty_dirs").not())
+            .stderr(predicate::str::contains("empty").not());
+    }
+}
+
+#[test]
 fn check_count_exclude_path_qualified_pattern_applies_through_real_scan() {
     // Drives a path-qualified count_exclude pattern through the production
     // scan -> rebase_logical_paths -> check pipeline: the pattern must exempt

@@ -574,3 +574,117 @@ fn sibling_require_accepts_string_and_array() {
         SiblingRule::Group { .. } => panic!("Expected Directed rule"),
     }
 }
+
+// =============================================================================
+// checks_directories() Tests
+// =============================================================================
+
+#[test]
+fn checks_directories_false_for_default_and_file_only_policies() {
+    assert!(!StructureConfig::default().checks_directories());
+
+    let file_only_global = StructureConfig {
+        deny_extensions: vec![".exe".to_string()],
+        deny_files: vec!["*.bak".to_string()],
+        deny_patterns: vec!["**/*.tmp".to_string()],
+        allow_extensions: vec![".rs".to_string()],
+        allow_files: vec!["README.md".to_string()],
+        ..Default::default()
+    };
+    assert!(file_only_global.is_enabled());
+    assert!(!file_only_global.checks_directories());
+
+    let file_only_rule = StructureConfig {
+        rules: vec![StructureRule {
+            scope: "src/**".to_string(),
+            deny_extensions: vec![".exe".to_string()],
+            deny_files: vec!["temp_*".to_string()],
+            deny_patterns: vec!["**/tmp/".to_string()], // rule deny_patterns are file-only
+            allow_extensions: vec![".rs".to_string()],
+            allow_patterns: vec!["*.rs".to_string()],
+            allow_files: vec!["mod.rs".to_string()],
+            file_naming_pattern: Some("^[a-z_]+\\.rs$".to_string()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(file_only_rule.is_enabled());
+    assert!(!file_only_rule.checks_directories());
+}
+
+#[test]
+fn checks_directories_true_for_global_and_rule_directory_checks() {
+    let cases = [
+        StructureConfig {
+            max_files: Some(10),
+            ..Default::default()
+        },
+        StructureConfig {
+            max_dirs: Some(5),
+            ..Default::default()
+        },
+        StructureConfig {
+            max_depth: Some(4),
+            ..Default::default()
+        },
+        StructureConfig {
+            allow_dirs: vec!["src".to_string()],
+            ..Default::default()
+        },
+        StructureConfig {
+            deny_dirs: vec!["tmp".to_string()],
+            ..Default::default()
+        },
+        StructureConfig {
+            deny_patterns: vec!["**/node_modules/".to_string()],
+            ..Default::default()
+        },
+        StructureConfig {
+            rules: vec![StructureRule {
+                scope: "src/**".to_string(),
+                max_files: Some(20),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        StructureConfig {
+            rules: vec![StructureRule {
+                scope: "src/**".to_string(),
+                max_dirs: Some(10),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        StructureConfig {
+            rules: vec![StructureRule {
+                scope: "src/**".to_string(),
+                max_depth: Some(3),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        StructureConfig {
+            rules: vec![StructureRule {
+                scope: "src/**".to_string(),
+                allow_dirs: vec!["api".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        StructureConfig {
+            rules: vec![StructureRule {
+                scope: "src/**".to_string(),
+                deny_dirs: vec!["scratch".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    ];
+
+    for (idx, cfg) in cases.iter().enumerate() {
+        assert!(
+            cfg.checks_directories(),
+            "case {idx} should check directories"
+        );
+    }
+}

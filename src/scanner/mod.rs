@@ -27,9 +27,9 @@ use crate::project::{ProjectPaths, UNROOTED_PROJECT_PATHS};
 pub enum ScannedDir {
     /// Directory is evaluated by structure checks.
     ///
-    /// When `ignore_empty_dirs` is enabled, any immediate physically empty child
-    /// directories omitted from `DirStats::dirs` are tallied in
-    /// `DirStats::ignored_empty_dirs`.
+    /// Empty-directory pruning mode and any immediate physically empty child
+    /// directories omitted from `DirStats::dirs` are recorded in
+    /// `DirStats::empty_dir_pruning`.
     Active(DirStats),
     /// Directory subtree is physically empty (no entries on disk, or only
     /// physically empty subdirectories) and was omitted because
@@ -116,7 +116,7 @@ impl ScanResult {
 
     /// Count all physically empty directories across the scanned tree that were ignored.
     ///
-    /// Unlike `DirStats::ignored_empty_dirs` (which tallies immediate children of one
+    /// Unlike `DirStats::empty_dir_pruning` (which tallies immediate children of one
     /// active directory), this counts every `ScannedDir::Empty` node in the scan result.
     #[must_use]
     pub fn total_ignored_empty_dirs(&self) -> usize {

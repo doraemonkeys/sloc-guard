@@ -372,7 +372,11 @@ max_dirs = 5
     let src_json: serde_json::Value = serde_json::from_slice(&src_json_out).unwrap();
     assert_eq!(src_json["inventory"]["counts"]["raw_dir_count"], 1);
     assert_eq!(
-        src_json["inventory"]["counts"]["ignored_empty_dir_count"],
+        src_json["inventory"]["empty_dir_pruning"]["mode"],
+        "enabled"
+    );
+    assert_eq!(
+        src_json["inventory"]["empty_dir_pruning"]["ignored_empty_dirs"],
         1
     );
 }
@@ -405,9 +409,12 @@ fn explain_parent_directory_surfaces_ignored_empty_subdirs() {
         .clone();
     let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(json["inventory"]["basis"], "configured_scan");
-    assert_eq!(json["inventory"]["ignore_empty_dirs"], true);
+    assert_eq!(json["inventory"]["empty_dir_pruning"]["mode"], "enabled");
     assert_eq!(json["inventory"]["counts"]["raw_dir_count"], 1);
-    assert_eq!(json["inventory"]["counts"]["ignored_empty_dir_count"], 2);
+    assert_eq!(
+        json["inventory"]["empty_dir_pruning"]["ignored_empty_dirs"],
+        2
+    );
 }
 
 #[test]
@@ -435,9 +442,38 @@ ignore_empty_dirs = false
         .clone();
     let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(json["inventory"]["basis"], "configured_scan");
-    assert_eq!(json["inventory"]["ignore_empty_dirs"], false);
+    assert_eq!(json["inventory"]["empty_dir_pruning"]["mode"], "disabled");
+    assert!(
+        json["inventory"]["empty_dir_pruning"]
+            .get("ignored_empty_dirs")
+            .is_none()
+    );
     assert_eq!(json["inventory"]["counts"]["raw_file_count"], 0);
     assert_eq!(json["inventory"]["counts"]["raw_dir_count"], 0);
+}
+
+#[test]
+fn explain_directory_with_global_deny_policy_only_does_not_claim_unconfigured() {
+    let fixture = TestFixture::new();
+    fixture.create_config(
+        r#"
+version = "2"
+
+[structure]
+deny_dirs = ["tmp"]
+"#,
+    );
+    fixture.create_dir("src");
+
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args(["explain", "src"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Global [structure] allow/deny policies are active",
+        ))
+        .stdout(predicate::str::contains("No structure rules configured.").not());
 }
 
 #[test]

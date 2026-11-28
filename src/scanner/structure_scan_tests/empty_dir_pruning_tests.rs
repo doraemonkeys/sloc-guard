@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use tempfile::TempDir;
 
 use super::*;
-use crate::checker::DirStats;
+use crate::checker::{DirStats, EmptyDirPruning};
 use crate::project::ProjectPaths;
 use crate::scanner::{ScannedDir, TestConfigParams};
 
@@ -34,7 +34,12 @@ fn physical_empty_subdir_is_omitted_and_tallied_on_parent() {
     assert!(result.dir_stats(&good_dir).is_some());
     assert!(result.dir_stats(&empty_dir).is_none());
     assert_eq!(src_stats.dirs, vec!["good"]);
-    assert_eq!(src_stats.ignored_empty_dirs, 1);
+    assert_eq!(
+        src_stats.empty_dir_pruning,
+        EmptyDirPruning::Enabled {
+            ignored_empty_dirs: 1
+        }
+    );
     assert!(result.is_empty_dir(&empty_dir));
     assert!(!result.has_all_entries_excluded(&empty_dir));
     assert!(!result.is_empty_dir(&src_dir));
@@ -62,7 +67,12 @@ fn nested_empty_directory_chain_cascades_upward() {
     assert!(result.dir_stats(&chain_leaf).is_none());
     let root_stats = result.dir_stats(temp_dir.path()).unwrap();
     assert_eq!(root_stats.dirs, vec!["src"]);
-    assert_eq!(root_stats.ignored_empty_dirs, 1);
+    assert_eq!(
+        root_stats.empty_dir_pruning,
+        EmptyDirPruning::Enabled {
+            ignored_empty_dirs: 1
+        }
+    );
     assert!(result.is_empty_dir(&chain_root));
     assert!(result.is_empty_dir(&chain_mid));
     assert!(result.is_empty_dir(&chain_leaf));
@@ -90,7 +100,12 @@ fn branching_empty_subtree_cascades_to_prune_parent() {
     assert!(result.dir_stats(&branch2).is_none());
     let root_stats = result.dir_stats(temp_dir.path()).unwrap();
     assert_eq!(root_stats.dirs, vec!["keep"]);
-    assert_eq!(root_stats.ignored_empty_dirs, 1);
+    assert_eq!(
+        root_stats.empty_dir_pruning,
+        EmptyDirPruning::Enabled {
+            ignored_empty_dirs: 1
+        }
+    );
 }
 
 #[test]
@@ -173,7 +188,12 @@ fn directory_with_only_gitignored_files_is_classified_as_all_entries_excluded() 
     let root_stats = result.dir_stats(temp_dir.path()).unwrap();
     assert_eq!(root_stats.dirs, vec!["src"]);
     // Filter-emptied directories are not physically empty and must not be tallied as empty dirs.
-    assert_eq!(root_stats.ignored_empty_dirs, 0);
+    assert_eq!(
+        root_stats.empty_dir_pruning,
+        EmptyDirPruning::Enabled {
+            ignored_empty_dirs: 0
+        }
+    );
     assert!(result.has_all_entries_excluded(&logs_root));
     assert!(result.has_all_entries_excluded(&logs));
     assert!(!result.is_empty_dir(&logs_root));
@@ -213,7 +233,12 @@ fn directory_with_only_scanner_excluded_files_is_all_entries_excluded_both_walke
         assert!(result.dir_stats(&gen_nested).is_none());
         let root_stats = result.dir_stats(temp_dir.path()).unwrap();
         assert_eq!(root_stats.dirs, vec!["src"]);
-        assert_eq!(root_stats.ignored_empty_dirs, 0);
+        assert_eq!(
+            root_stats.empty_dir_pruning,
+            EmptyDirPruning::Enabled {
+                ignored_empty_dirs: 0
+            }
+        );
         assert!(result.has_all_entries_excluded(&gen_root));
         assert!(result.has_all_entries_excluded(&gen_nested));
         assert_eq!(result.total_ignored_empty_dirs(), 0);
@@ -248,12 +273,16 @@ fn directory_with_only_pruned_excluded_subdir_is_all_entries_excluded() {
         assert!(result.has_all_entries_excluded(&wrapper));
         assert!(!result.is_empty_dir(&wrapper));
         assert_eq!(result.dir_stats(temp_dir.path()).unwrap().dirs, vec!["src"]);
+        let expected_pruning = if ignore_empty_dirs {
+            EmptyDirPruning::Enabled {
+                ignored_empty_dirs: 0,
+            }
+        } else {
+            EmptyDirPruning::Disabled
+        };
         assert_eq!(
-            result
-                .dir_stats(temp_dir.path())
-                .unwrap()
-                .ignored_empty_dirs,
-            0
+            result.dir_stats(temp_dir.path()).unwrap().empty_dir_pruning,
+            expected_pruning
         );
     }
 }
@@ -355,7 +384,7 @@ fn ignore_empty_dirs_false_retains_physical_empty_but_still_prunes_excluded_only
 
     let src_stats = result.dir_stats(&src).unwrap();
     assert_eq!(src_stats.dirs.len(), 2);
-    assert_eq!(src_stats.ignored_empty_dirs, 0);
+    assert_eq!(src_stats.empty_dir_pruning, EmptyDirPruning::Disabled);
     assert_eq!(result.allowlist_violations.len(), 1);
     assert!(result.allowlist_violations[0].path.ends_with("forbidden"));
 }
@@ -386,8 +415,10 @@ fn mixed_dir_with_excluded_file_and_empty_subdir_handles_both_regimes() {
         res_ignore
             .dir_stats(temp_dir.path())
             .unwrap()
-            .ignored_empty_dirs,
-        0
+            .empty_dir_pruning,
+        EmptyDirPruning::Enabled {
+            ignored_empty_dirs: 0
+        }
     );
 
     // With ignore_empty_dirs = false: empty_sub is Active, keeping its ancestor mixed Active too.
@@ -454,11 +485,10 @@ fn symlink_only_directory_is_classified_as_all_entries_excluded() {
         assert!(result.has_all_entries_excluded(&links));
         assert!(!result.is_empty_dir(&links));
         assert_eq!(
-            result
-                .dir_stats(temp_dir.path())
-                .unwrap()
-                .ignored_empty_dirs,
-            0
+            result.dir_stats(temp_dir.path()).unwrap().empty_dir_pruning,
+            EmptyDirPruning::Enabled {
+                ignored_empty_dirs: 0
+            }
         );
     }
 }

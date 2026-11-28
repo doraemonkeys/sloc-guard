@@ -3,7 +3,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use super::{FileFilter, ScanResult, ScannedDir, StructureScanConfig};
-use crate::checker::{DirStats, StructureViolation};
+use crate::checker::{DirStats, EmptyDirPruning, StructureViolation};
 use crate::project::{ProjectPaths, normalize_for_matching};
 
 /// Helper state for structure-aware scanning.
@@ -413,7 +413,13 @@ impl<'a> StructureScanState<'a> {
                         false
                     }
                 });
-                stats.ignored_empty_dirs = omitted_empty_children;
+                stats.empty_dir_pruning = if ignore_empty {
+                    EmptyDirPruning::Enabled {
+                        ignored_empty_dirs: omitted_empty_children,
+                    }
+                } else {
+                    EmptyDirPruning::Disabled
+                };
                 directories.insert(dir_path, ScannedDir::Active(stats));
             } else if !ignore_empty || excluded_subtrees.contains(&dir_path) {
                 directories.insert(dir_path, ScannedDir::AllEntriesExcluded);

@@ -727,6 +727,23 @@ impl StructureConfig {
             || !self.deny_files.is_empty()
             || !self.deny_dirs.is_empty()
     }
+
+    /// Check whether any directory-level structure checks are configured.
+    ///
+    /// Unlike [`Self::is_enabled`], this excludes pure file-level policies
+    /// (`deny_extensions`, `allow_extensions`, `deny_files`, `allow_files`,
+    /// file-only `deny_patterns`, `file_naming_pattern`, `siblings`) where
+    /// empty-directory pruning cannot affect check outcomes.
+    #[must_use]
+    pub fn checks_directories(&self) -> bool {
+        self.max_files.is_some()
+            || self.max_dirs.is_some()
+            || self.max_depth.is_some()
+            || !self.allow_dirs.is_empty()
+            || !self.deny_dirs.is_empty()
+            || self.deny_patterns.iter().any(|p| p.ends_with('/'))
+            || self.rules.iter().any(StructureRule::checks_directories)
+    }
 }
 
 /// Rule for overriding structure limits on specific directories.
@@ -860,6 +877,19 @@ pub struct StructureRule {
     /// Optional expiration date (YYYY-MM-DD). Past dates emit warnings.
     #[serde(default)]
     pub expires: Option<String>,
+}
+
+impl StructureRule {
+    /// Check whether this rule defines directory-level constraints (limits or
+    /// directory allow/deny policies) that can be affected by empty-directory pruning.
+    #[must_use]
+    pub const fn checks_directories(&self) -> bool {
+        self.max_files.is_some()
+            || self.max_dirs.is_some()
+            || self.max_depth.is_some()
+            || !self.allow_dirs.is_empty()
+            || !self.deny_dirs.is_empty()
+    }
 }
 
 #[cfg(test)]

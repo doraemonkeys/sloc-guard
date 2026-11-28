@@ -146,9 +146,6 @@ pub struct StructureCounts {
     pub raw_dir_count: usize,
     pub effective_file_count: usize,
     pub effective_dir_count: usize,
-    /// Immediate physically empty child directories omitted from `raw_dir_count`
-    /// when `ignore_empty_dirs` is enabled.
-    pub ignored_empty_dir_count: usize,
 }
 
 /// Child inventory supplied to [`crate::checker::StructureChecker::explain`].
@@ -161,12 +158,9 @@ pub struct StructureCounts {
 /// not knowable from configuration and is labeled, not resolved, in the output.
 #[derive(Debug, Clone, Copy)]
 pub enum DirInventorySource<'a> {
-    /// Roster produced by the config-driven scan, carrying the active
-    /// `ignore_empty_dirs` setting that governed that scan.
-    ConfiguredScan {
-        stats: &'a super::DirStats,
-        ignore_empty_dirs: bool,
-    },
+    /// Roster produced by the config-driven scan (including its empty-dir
+    /// pruning state on [`super::DirStats::empty_dir_pruning`]).
+    ConfiguredScan(&'a super::DirStats),
     /// The config-driven scan reached this directory, its subtree is physically
     /// empty, and `structure.ignore_empty_dirs` is enabled, so `check` ignores it.
     Empty,
@@ -193,7 +187,7 @@ pub enum DirInventory {
     /// Counts measured from the config-driven scan's roster.
     ConfiguredScan {
         counts: StructureCounts,
-        ignore_empty_dirs: bool,
+        empty_dir_pruning: super::EmptyDirPruning,
     },
     /// Directory subtree is physically empty and ignored by `structure.ignore_empty_dirs`.
     Empty,

@@ -17,7 +17,7 @@ fn stats_with_children(files: &[&str], dirs: &[&str], depth: usize) -> DirStats 
     DirStats {
         files: files.iter().map(OsString::from).collect(),
         dirs: dirs.iter().map(OsString::from).collect(),
-        ignored_empty_dirs: 0,
+        empty_dir_pruning: EmptyDirPruning::default(),
         depth,
     }
 }
@@ -30,10 +30,7 @@ fn scanned_counts(explanation: &StructureExplanation) -> StructureCounts {
 }
 
 const fn scanned_inventory(stats: &DirStats) -> DirInventorySource<'_> {
-    DirInventorySource::ConfiguredScan {
-        stats,
-        ignore_empty_dirs: true,
-    }
+    DirInventorySource::ConfiguredScan(stats)
 }
 
 fn hits(explanation: &StructureExplanation, index: usize) -> &CountExcludeHits {
@@ -688,37 +685,58 @@ fn explain_empty_and_all_entries_excluded_report_no_counts_and_no_hits() {
 }
 
 #[test]
-fn explain_configured_scan_propagates_ignored_empty_dir_count_and_regime() {
+fn explain_configured_scan_propagates_empty_dir_pruning_state() {
     let config = StructureConfig {
         max_dirs: Some(5),
         ..Default::default()
     };
     let checker = StructureChecker::new(&config).unwrap();
-    let stats = DirStats {
+    let enabled_stats = DirStats {
         files: vec!["lib.rs".into()],
         dirs: vec!["active".into()],
-        ignored_empty_dirs: 3,
+        empty_dir_pruning: EmptyDirPruning::Enabled {
+            ignored_empty_dirs: 3,
+        },
         depth: 1,
     };
 
-    let explanation = checker.explain(
+    let enabled_explanation = checker.explain(
         &PathBuf::from("src"),
-        DirInventorySource::ConfiguredScan {
-            stats: &stats,
-            ignore_empty_dirs: true,
-        },
+        DirInventorySource::ConfiguredScan(&enabled_stats),
     );
     assert_eq!(
-        explanation.inventory,
+        enabled_explanation.inventory,
         DirInventory::ConfiguredScan {
             counts: StructureCounts {
                 raw_file_count: 1,
                 raw_dir_count: 1,
                 effective_file_count: 1,
                 effective_dir_count: 1,
-                ignored_empty_dir_count: 3,
             },
-            ignore_empty_dirs: true,
+            empty_dir_pruning: EmptyDirPruning::Enabled {
+                ignored_empty_dirs: 3,
+            },
+        }
+    );
+
+    let disabled_stats = DirStats {
+        empty_dir_pruning: EmptyDirPruning::Disabled,
+        ..enabled_stats
+    };
+    let disabled_explanation = checker.explain(
+        &PathBuf::from("src"),
+        DirInventorySource::ConfiguredScan(&disabled_stats),
+    );
+    assert_eq!(
+        disabled_explanation.inventory,
+        DirInventory::ConfiguredScan {
+            counts: StructureCounts {
+                raw_file_count: 1,
+                raw_dir_count: 1,
+                effective_file_count: 1,
+                effective_dir_count: 1,
+            },
+            empty_dir_pruning: EmptyDirPruning::Disabled,
         }
     );
 }

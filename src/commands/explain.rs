@@ -3,7 +3,7 @@ use std::path::Path;
 
 use crate::checker::{
     ContentExplanation, ContentRuleMatch, CountExcludeSource, DirInventory, DirInventorySource,
-    MatchStatus, StructureExplanation, StructureRuleMatch, WarnAtSource,
+    EmptyDirPruning, MatchStatus, StructureExplanation, StructureRuleMatch, WarnAtSource,
 };
 use crate::cli::{Cli, ExplainArgs, ExplainFormat};
 use crate::config::FetchPolicy;
@@ -88,10 +88,7 @@ pub(crate) fn run_explain_impl(args: &ExplainArgs, cli: &Cli) -> crate::Result<(
         match ctx.structure_checker.as_ref() {
             Some(checker) if checker.is_enabled() => {
                 let scanned = scan_dir_inventory(&ctx, path, &logical_path)?;
-                let inventory = scanned_dir_to_inventory_source(
-                    scanned.as_ref(),
-                    config.structure.ignore_empty_dirs,
-                );
+                let inventory = scanned_dir_to_inventory_source(scanned.as_ref());
                 let explanation = checker.explain(&logical_path, inventory);
                 println!(
                     "{}",
@@ -99,10 +96,10 @@ pub(crate) fn run_explain_impl(args: &ExplainArgs, cli: &Cli) -> crate::Result<(
                 );
             }
             _ => {
-                println!("Path: {}", logical_path.display());
-                println!();
-                println!("No structure rules configured.");
-                println!("Add [structure] section to your config to enable directory limits.");
+                print!(
+                    "{}",
+                    format_no_structure_limits_notice(&logical_path, config.structure.is_enabled())
+                );
             }
         }
     } else {
@@ -115,16 +112,35 @@ pub(crate) fn run_explain_impl(args: &ExplainArgs, cli: &Cli) -> crate::Result<(
     Ok(())
 }
 
+/// Format the directory fallback notice when `StructureChecker` has no limits or `[[structure.rules]]`.
+///
+/// Distinguishes a completely unconfigured `[structure]` section from a config that
+/// only defines global allow/deny policies (which are enforced during scanning, not
+/// by `StructureChecker`), avoiding a misleading "No structure rules configured" claim.
+pub(super) fn format_no_structure_limits_notice(
+    logical_path: &Path,
+    structure_enabled: bool,
+) -> String {
+    let mut output = String::new();
+    let _ = writeln!(output, "Path: {}\n", logical_path.display());
+    if structure_enabled {
+        output.push_str("No directory limits or [[structure.rules]] configured.\n");
+        output.push_str(
+            "Global [structure] allow/deny policies are active; run `sloc-guard config show` to inspect them.\n",
+        );
+    } else {
+        output.push_str("No structure rules configured.\n");
+        output.push_str("Add [structure] section to your config to enable directory limits.\n");
+    }
+    output
+}
+
 /// Convert a scanned directory outcome into a [`DirInventorySource`] for `StructureChecker::explain`.
 pub(super) const fn scanned_dir_to_inventory_source(
     scanned: Option<&ScannedDir>,
-    ignore_empty_dirs: bool,
 ) -> DirInventorySource<'_> {
     match scanned {
-        Some(ScannedDir::Active(stats)) => DirInventorySource::ConfiguredScan {
-            stats,
-            ignore_empty_dirs,
-        },
+        Some(ScannedDir::Active(stats)) => DirInventorySource::ConfiguredScan(stats),
         Some(ScannedDir::Empty) => DirInventorySource::Empty,
         Some(ScannedDir::AllEntriesExcluded) => DirInventorySource::AllEntriesExcluded,
         None => DirInventorySource::ExcludedFromScan,
@@ -317,12 +333,26 @@ fn format_structure_text(exp: &StructureExplanation) -> String {
     match &exp.inventory {
         DirInventory::ConfiguredScan {
             counts,
-            ignore_empty_dirs,
+            empty_dir_pruning,
         } => {
-            let empty_suffix = match counts.ignored_empty_dir_count {
-                0 => String::new(),
-                1 => " (1 empty dir ignored)".to_string(),
-                n => format!(" ({n} empty dirs ignored)"),
+            let (empty_suffix, scan_regime) = match empty_dir_pruning {
+                EmptyDirPruning::Enabled {
+                    ignored_empty_dirs: 0,
+                } => (
+                    String::new(),
+                    "scanner excludes + gitignore + empty-dir pruning",
+                ),
+                EmptyDirPruning::Enabled {
+                    ignored_empty_dirs: 1,
+                } => (
+                    " (1 empty dir ignored)".to_string(),
+                    "scanner excludes + gitignore + empty-dir pruning",
+                ),
+                EmptyDirPruning::Enabled { ignored_empty_dirs } => (
+                    format!(" ({ignored_empty_dirs} empty dirs ignored)"),
+                    "scanner excludes + gitignore + empty-dir pruning",
+                ),
+                EmptyDirPruning::Disabled => (String::new(), "scanner excludes + gitignore"),
             };
             let _ = writeln!(
                 output,
@@ -332,11 +362,6 @@ fn format_structure_text(exp: &StructureExplanation) -> String {
                 counts.raw_dir_count,
                 counts.effective_dir_count
             );
-            let scan_regime = if *ignore_empty_dirs {
-                "scanner excludes + gitignore + empty-dir pruning"
-            } else {
-                "scanner excludes + gitignore"
-            };
             let _ = writeln!(
                 output,
                 "  Note:    counts reflect the configured scan ({scan_regime}); check-time CLI flags such as --exclude are not visible here",

@@ -5,11 +5,14 @@
 
 use std::path::PathBuf;
 
-use crate::checker::DirInventorySource;
+use crate::checker::{DirInventorySource, EmptyDirPruning};
 use crate::cli::ExplainFormat;
 use crate::config::{Config, ContentConfig, ContentRule, StructureConfig, StructureRule};
 
-use super::super::{format_content_explanation, format_limit, format_structure_explanation};
+use super::super::{
+    format_content_explanation, format_limit, format_no_structure_limits_notice,
+    format_structure_explanation,
+};
 
 // ============================================================================
 // Content formatting tests
@@ -382,7 +385,7 @@ fn count_exclude_inventory() -> crate::checker::DirStats {
     crate::checker::DirStats {
         files: vec!["a.rs".into(), "README.md".into(), "x.gen".into()],
         dirs: vec!["build".into()],
-        ignored_empty_dirs: 0,
+        empty_dir_pruning: EmptyDirPruning::default(),
         depth: 2,
     }
 }
@@ -394,10 +397,7 @@ fn format_structure_text_shows_counts_and_count_exclude_hits() {
 
     let explanation = checker.explain(
         &PathBuf::from("src/api"),
-        DirInventorySource::ConfiguredScan {
-            stats: &inventory,
-            ignore_empty_dirs: true,
-        },
+        DirInventorySource::ConfiguredScan(&inventory),
     );
     let output = format_structure_explanation(&explanation, ExplainFormat::Text).unwrap();
 
@@ -447,10 +447,7 @@ fn format_structure_json_includes_count_exclude_and_counts() {
 
     let explanation = checker.explain(
         &PathBuf::from("src/api"),
-        DirInventorySource::ConfiguredScan {
-            stats: &inventory,
-            ignore_empty_dirs: true,
-        },
+        DirInventorySource::ConfiguredScan(&inventory),
     );
     let output = format_structure_explanation(&explanation, ExplainFormat::Json).unwrap();
 
@@ -533,16 +530,15 @@ fn format_structure_text_surfaces_ignored_empty_child_dirs_and_regime() {
     let one_empty = crate::checker::DirStats {
         files: vec!["a.rs".into()],
         dirs: vec!["sub".into()],
-        ignored_empty_dirs: 1,
+        empty_dir_pruning: EmptyDirPruning::Enabled {
+            ignored_empty_dirs: 1,
+        },
         depth: 1,
     };
     let out_one = format_structure_explanation(
         &checker.explain(
             &PathBuf::from("src"),
-            DirInventorySource::ConfiguredScan {
-                stats: &one_empty,
-                ignore_empty_dirs: true,
-            },
+            DirInventorySource::ConfiguredScan(&one_empty),
         ),
         ExplainFormat::Text,
     )
@@ -551,16 +547,15 @@ fn format_structure_text_surfaces_ignored_empty_child_dirs_and_regime() {
     assert!(out_one.contains("scanner excludes + gitignore + empty-dir pruning"));
 
     let two_empty = crate::checker::DirStats {
-        ignored_empty_dirs: 2,
+        empty_dir_pruning: EmptyDirPruning::Enabled {
+            ignored_empty_dirs: 2,
+        },
         ..one_empty
     };
     let out_two = format_structure_explanation(
         &checker.explain(
             &PathBuf::from("src"),
-            DirInventorySource::ConfiguredScan {
-                stats: &two_empty,
-                ignore_empty_dirs: true,
-            },
+            DirInventorySource::ConfiguredScan(&two_empty),
         ),
         ExplainFormat::Text,
     )
@@ -570,17 +565,22 @@ fn format_structure_text_surfaces_ignored_empty_child_dirs_and_regime() {
     let json_two = format_structure_explanation(
         &checker.explain(
             &PathBuf::from("src"),
-            DirInventorySource::ConfiguredScan {
-                stats: &two_empty,
-                ignore_empty_dirs: true,
-            },
+            DirInventorySource::ConfiguredScan(&two_empty),
         ),
         ExplainFormat::Json,
     )
     .unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&json_two).unwrap();
-    assert_eq!(parsed["inventory"]["ignore_empty_dirs"], true);
-    assert_eq!(parsed["inventory"]["counts"]["ignored_empty_dir_count"], 2);
+    assert_eq!(parsed["inventory"]["empty_dir_pruning"]["mode"], "enabled");
+    assert_eq!(
+        parsed["inventory"]["empty_dir_pruning"]["ignored_empty_dirs"],
+        2
+    );
+    assert!(
+        parsed["inventory"]["counts"]
+            .get("ignored_empty_dir_count")
+            .is_none()
+    );
 }
 
 #[test]
@@ -594,16 +594,13 @@ fn format_structure_text_note_omits_empty_pruning_when_disabled() {
     let stats = crate::checker::DirStats {
         files: vec!["a.rs".into()],
         dirs: vec!["empty".into()],
-        ignored_empty_dirs: 0,
+        empty_dir_pruning: EmptyDirPruning::Disabled,
         depth: 1,
     };
 
     let explanation = checker.explain(
         &PathBuf::from("src"),
-        DirInventorySource::ConfiguredScan {
-            stats: &stats,
-            ignore_empty_dirs: false,
-        },
+        DirInventorySource::ConfiguredScan(&stats),
     );
     let output = format_structure_explanation(&explanation, ExplainFormat::Text).unwrap();
 
@@ -612,7 +609,12 @@ fn format_structure_text_note_omits_empty_pruning_when_disabled() {
 
     let json_str = format_structure_explanation(&explanation, ExplainFormat::Json).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
-    assert_eq!(parsed["inventory"]["ignore_empty_dirs"], false);
+    assert_eq!(parsed["inventory"]["empty_dir_pruning"]["mode"], "disabled");
+    assert!(
+        parsed["inventory"]["empty_dir_pruning"]
+            .get("ignored_empty_dirs")
+            .is_none()
+    );
 }
 
 #[test]
@@ -657,4 +659,19 @@ fn format_limit_helper_values() {
     assert_eq!(format_limit(Some(-1)), "unlimited");
     assert_eq!(format_limit(Some(0)), "0");
     assert_eq!(format_limit(Some(50)), "50");
+}
+
+#[test]
+fn format_no_structure_limits_notice_distinguishes_global_policies_from_unconfigured() {
+    let unconfigured = format_no_structure_limits_notice(std::path::Path::new("src"), false);
+    assert!(unconfigured.contains("Path: src"));
+    assert!(unconfigured.contains("No structure rules configured."));
+    assert!(unconfigured.contains("Add [structure] section"));
+
+    let global_policies = format_no_structure_limits_notice(std::path::Path::new("src"), true);
+    assert!(global_policies.contains("Path: src"));
+    assert!(global_policies.contains("No directory limits or [[structure.rules]] configured."));
+    assert!(global_policies.contains("Global [structure] allow/deny policies are active"));
+    assert!(global_policies.contains("sloc-guard config show"));
+    assert!(!global_policies.contains("No structure rules configured."));
 }

@@ -3,6 +3,30 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
+/// Empty-directory pruning state recorded for an active directory inventory.
+///
+/// Coupling the pruning mode and omitted-child count in one enum makes the
+/// invalid combination (`ignore_empty_dirs = false` with `ignored_empty_dirs > 0`)
+/// unrepresentable at the type level and omits the meaningless zero count from
+/// JSON output when pruning is disabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum EmptyDirPruning {
+    /// Empty-directory pruning was disabled (`ignore_empty_dirs = false`).
+    Disabled,
+    /// Empty-directory pruning was enabled; carries the count of immediate
+    /// physically empty child directories omitted from `dirs`.
+    Enabled { ignored_empty_dirs: usize },
+}
+
+impl Default for EmptyDirPruning {
+    fn default() -> Self {
+        Self::Enabled {
+            ignored_empty_dirs: 0,
+        }
+    }
+}
+
 /// Scanned inventory of a directory's immediate children.
 ///
 /// Collected at scan time (after `scanner.exclude`, `.gitignore`, and optional
@@ -16,9 +40,9 @@ pub struct DirStats {
     pub files: Vec<OsString>,
     /// Names of immediate child directories retained for structure checks.
     pub dirs: Vec<OsString>,
-    /// Count of immediate physically empty child directories omitted from `dirs`
-    /// when `ignore_empty_dirs` is enabled.
-    pub ignored_empty_dirs: usize,
+    /// Empty-directory pruning mode and count of omitted immediate empty child
+    /// directories for this scan.
+    pub empty_dir_pruning: EmptyDirPruning,
     /// Depth relative to scan root (root = 0).
     pub depth: usize,
 }

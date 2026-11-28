@@ -205,10 +205,93 @@ fn format_config_text_shows_ignore_empty_dirs_when_structure_enabled() {
     let enabled_false = format_config_text(&config);
     assert!(enabled_false.contains("ignore_empty_dirs = false"));
 
-    // Deny-only structure config also counts as enabled and surfaces the section.
+    // Deny-only structure config also counts as enabled and surfaces both policy and ignore_empty_dirs.
     let mut deny_only = Config::default();
     deny_only.structure.deny_dirs = vec!["tmp".to_string()];
     let deny_output = format_config_text(&deny_only);
     assert!(deny_output.contains("[structure]"));
     assert!(deny_output.contains("ignore_empty_dirs = true"));
+    assert!(deny_output.contains("deny_dirs = [\"tmp\"]"));
+}
+
+#[test]
+fn format_config_text_renders_all_structure_fields_and_rules() {
+    use crate::config::{SiblingRequire, SiblingRule, SiblingSeverity, StructureRule};
+
+    let mut config = Config::default();
+    config.structure.max_files = Some(20);
+    config.structure.warn_files_at = Some(15);
+    config.structure.warn_dirs_at = Some(8);
+    config.structure.warn_files_threshold = Some(0.75);
+    config.structure.warn_dirs_threshold = Some(0.8);
+    config.structure.count_exclude = vec!["*.md".to_string()];
+    config.structure.allow_extensions = vec![".rs".to_string()];
+    config.structure.allow_files = vec!["Cargo.toml".to_string()];
+    config.structure.allow_dirs = vec!["src".to_string()];
+    config.structure.deny_extensions = vec![".exe".to_string()];
+    config.structure.deny_patterns = vec!["**/tmp/".to_string()];
+    config.structure.deny_files = vec!["*.bak".to_string()];
+    config.structure.deny_dirs = vec!["scratch".to_string()];
+    config.structure.rules.push(StructureRule {
+        scope: "src/**".to_string(),
+        max_files: Some(30),
+        max_dirs: Some(10),
+        max_depth: Some(4),
+        relative_depth: true,
+        warn_threshold: Some(0.85),
+        warn_files_at: Some(25),
+        warn_dirs_at: Some(8),
+        warn_files_threshold: Some(0.8),
+        warn_dirs_threshold: Some(0.7),
+        count_exclude: vec!["*_tests.rs".to_string()],
+        allow_extensions: vec![".rs".to_string()],
+        allow_patterns: vec!["*.rs".to_string()],
+        allow_files: vec!["mod.rs".to_string()],
+        allow_dirs: vec!["api".to_string()],
+        deny_extensions: vec![".dll".to_string()],
+        deny_patterns: vec!["*.tmp".to_string()],
+        deny_files: vec!["utils.rs".to_string()],
+        deny_dirs: vec!["tests".to_string()],
+        file_naming_pattern: Some("^[a-z_]+\\.rs$".to_string()),
+        siblings: vec![SiblingRule::Directed {
+            match_pattern: "*.tsx".to_string(),
+            require: SiblingRequire::Single("{stem}.test.tsx".to_string()),
+            severity: SiblingSeverity::Error,
+        }],
+        reason: Some("Keep modules tidy".to_string()),
+        expires: Some("2027-01-01".to_string()),
+    });
+
+    let output = format_config_text(&config);
+    for expected in [
+        "[structure]",
+        "warn_files_at = 15",
+        "warn_dirs_at = 8",
+        "warn_files_threshold = 0.75",
+        "warn_dirs_threshold = 0.8",
+        "count_exclude = [\"*.md\"]",
+        "allow_extensions = [\".rs\"]",
+        "allow_files = [\"Cargo.toml\"]",
+        "allow_dirs = [\"src\"]",
+        "deny_extensions = [\".exe\"]",
+        "deny_patterns = [\"**/tmp/\"]",
+        "deny_files = [\"*.bak\"]",
+        "deny_dirs = [\"scratch\"]",
+        "[[structure.rules]]  # rule 0",
+        "scope = \"src/**\"",
+        "relative_depth = true",
+        "count_exclude = [\"*_tests.rs\"]",
+        "allow_patterns = [\"*.rs\"]",
+        "deny_files = [\"utils.rs\"]",
+        "deny_dirs = [\"tests\"]",
+        "file_naming_pattern = \"^[a-z_]+\\.rs$\"",
+        "siblings = 1 rule(s)",
+        "reason = \"Keep modules tidy\"",
+        "expires = \"2027-01-01\"",
+    ] {
+        assert!(
+            output.contains(expected),
+            "expected `{expected}` in config show output:\n{output}"
+        );
+    }
 }

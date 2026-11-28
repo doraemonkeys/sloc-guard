@@ -225,6 +225,20 @@ pub(crate) fn format_config_text(config: &Config) -> String {
     output
 }
 
+fn push_opt_display<T: std::fmt::Display>(output: &mut String, name: &str, value: Option<T>) {
+    use std::fmt::Write;
+    if let Some(v) = value {
+        let _ = writeln!(output, "  {name} = {v}");
+    }
+}
+
+fn push_non_empty_list(output: &mut String, name: &str, values: &[String]) {
+    use std::fmt::Write;
+    if !values.is_empty() {
+        let _ = writeln!(output, "  {name} = {values:?}");
+    }
+}
+
 fn format_structure_config_text(structure: &crate::config::StructureConfig, output: &mut String) {
     use std::fmt::Write;
 
@@ -233,23 +247,81 @@ fn format_structure_config_text(structure: &crate::config::StructureConfig, outp
     }
 
     output.push_str("\n[structure]\n");
-    if let Some(max_files) = structure.max_files {
-        let _ = writeln!(output, "  max_files = {max_files}");
-    }
-    if let Some(max_dirs) = structure.max_dirs {
-        let _ = writeln!(output, "  max_dirs = {max_dirs}");
-    }
-    if let Some(max_depth) = structure.max_depth {
-        let _ = writeln!(output, "  max_depth = {max_depth}");
-    }
-    if let Some(warn_threshold) = structure.warn_threshold {
-        let _ = writeln!(output, "  warn_threshold = {warn_threshold}");
-    }
+    push_opt_display(output, "max_files", structure.max_files);
+    push_opt_display(output, "max_dirs", structure.max_dirs);
+    push_opt_display(output, "max_depth", structure.max_depth);
+    push_opt_display(output, "warn_threshold", structure.warn_threshold);
+    push_opt_display(output, "warn_files_at", structure.warn_files_at);
+    push_opt_display(output, "warn_dirs_at", structure.warn_dirs_at);
+    push_opt_display(
+        output,
+        "warn_files_threshold",
+        structure.warn_files_threshold,
+    );
+    push_opt_display(output, "warn_dirs_threshold", structure.warn_dirs_threshold);
     let _ = writeln!(
         output,
         "  ignore_empty_dirs = {}",
         structure.ignore_empty_dirs
     );
+    push_non_empty_list(output, "count_exclude", &structure.count_exclude);
+    push_non_empty_list(output, "allow_extensions", &structure.allow_extensions);
+    push_non_empty_list(output, "allow_files", &structure.allow_files);
+    push_non_empty_list(output, "allow_dirs", &structure.allow_dirs);
+    push_non_empty_list(output, "deny_extensions", &structure.deny_extensions);
+    push_non_empty_list(output, "deny_patterns", &structure.deny_patterns);
+    push_non_empty_list(output, "deny_files", &structure.deny_files);
+    push_non_empty_list(output, "deny_dirs", &structure.deny_dirs);
+
+    if !structure.rules.is_empty() {
+        output.push('\n');
+        for (i, rule) in structure.rules.iter().enumerate() {
+            format_structure_rule_text(i, rule, output);
+        }
+    }
+}
+
+fn format_structure_rule_text(
+    index: usize,
+    rule: &crate::config::StructureRule,
+    output: &mut String,
+) {
+    use std::fmt::Write;
+
+    let _ = writeln!(output, "[[structure.rules]]  # rule {index}");
+    let _ = writeln!(output, "  scope = \"{}\"", rule.scope);
+    push_opt_display(output, "max_files", rule.max_files);
+    push_opt_display(output, "max_dirs", rule.max_dirs);
+    push_opt_display(output, "max_depth", rule.max_depth);
+    if rule.relative_depth {
+        output.push_str("  relative_depth = true\n");
+    }
+    push_opt_display(output, "warn_threshold", rule.warn_threshold);
+    push_opt_display(output, "warn_files_at", rule.warn_files_at);
+    push_opt_display(output, "warn_dirs_at", rule.warn_dirs_at);
+    push_opt_display(output, "warn_files_threshold", rule.warn_files_threshold);
+    push_opt_display(output, "warn_dirs_threshold", rule.warn_dirs_threshold);
+    push_non_empty_list(output, "count_exclude", &rule.count_exclude);
+    push_non_empty_list(output, "allow_extensions", &rule.allow_extensions);
+    push_non_empty_list(output, "allow_patterns", &rule.allow_patterns);
+    push_non_empty_list(output, "allow_files", &rule.allow_files);
+    push_non_empty_list(output, "allow_dirs", &rule.allow_dirs);
+    push_non_empty_list(output, "deny_extensions", &rule.deny_extensions);
+    push_non_empty_list(output, "deny_patterns", &rule.deny_patterns);
+    push_non_empty_list(output, "deny_files", &rule.deny_files);
+    push_non_empty_list(output, "deny_dirs", &rule.deny_dirs);
+    if let Some(pattern) = &rule.file_naming_pattern {
+        let _ = writeln!(output, "  file_naming_pattern = \"{pattern}\"");
+    }
+    if !rule.siblings.is_empty() {
+        let _ = writeln!(output, "  siblings = {} rule(s)", rule.siblings.len());
+    }
+    if let Some(reason) = &rule.reason {
+        let _ = writeln!(output, "  reason = \"{reason}\"");
+    }
+    if let Some(expires) = &rule.expires {
+        let _ = writeln!(output, "  expires = \"{expires}\"");
+    }
 }
 
 #[cfg(test)]
