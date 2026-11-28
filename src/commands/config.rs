@@ -240,8 +240,6 @@ fn push_non_empty_list(output: &mut String, name: &str, values: &[String]) {
 }
 
 fn format_structure_config_text(structure: &crate::config::StructureConfig, output: &mut String) {
-    use std::fmt::Write;
-
     if !structure.is_enabled() {
         return;
     }
@@ -259,11 +257,6 @@ fn format_structure_config_text(structure: &crate::config::StructureConfig, outp
         structure.warn_files_threshold,
     );
     push_opt_display(output, "warn_dirs_threshold", structure.warn_dirs_threshold);
-    let _ = writeln!(
-        output,
-        "  ignore_empty_dirs = {}",
-        structure.ignore_empty_dirs
-    );
     push_non_empty_list(output, "count_exclude", &structure.count_exclude);
     push_non_empty_list(output, "allow_extensions", &structure.allow_extensions);
     push_non_empty_list(output, "allow_files", &structure.allow_files);

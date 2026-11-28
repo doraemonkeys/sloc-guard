@@ -5,7 +5,7 @@ use std::path::Path;
 
 use tempfile::TempDir;
 
-use crate::checker::{DirInventorySource, EmptyDirPruning};
+use crate::checker::DirInventorySource;
 use crate::commands::context::CheckContext;
 use crate::config::{Config, ScannerConfig, StructureConfig};
 use crate::project::ProjectPaths;
@@ -94,7 +94,7 @@ fn scan_inventory_reports_pruned_directory_as_none() {
 }
 
 #[test]
-fn scan_inventory_reports_empty_directory_as_empty() {
+fn scan_inventory_reports_empty_directory_as_no_visible_files() {
     let dir = TempDir::new().unwrap();
     std::fs::create_dir(dir.path().join("empty")).unwrap();
     let config = config_with(&[], false);
@@ -102,15 +102,15 @@ fn scan_inventory_reports_empty_directory_as_empty() {
 
     let result = scan_dir_inventory(&ctx, &dir.path().join("empty"), Path::new("empty")).unwrap();
 
-    assert_eq!(result, Some(ScannedDir::Empty));
+    assert_eq!(result, Some(ScannedDir::NoVisibleFiles));
     assert!(matches!(
         scanned_dir_to_inventory_source(result.as_ref()),
-        DirInventorySource::Empty
+        DirInventorySource::NoVisibleFiles
     ));
 }
 
 #[test]
-fn scan_inventory_reports_directory_with_only_ignored_files_as_all_entries_excluded() {
+fn scan_inventory_reports_directory_with_only_ignored_files_as_no_visible_files() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join(".gitignore"), "*.log\n").unwrap();
     std::fs::create_dir(dir.path().join("logs")).unwrap();
@@ -120,40 +120,15 @@ fn scan_inventory_reports_directory_with_only_ignored_files_as_all_entries_exclu
 
     let result = scan_dir_inventory(&ctx, &dir.path().join("logs"), Path::new("logs")).unwrap();
 
-    assert_eq!(result, Some(ScannedDir::AllEntriesExcluded));
+    assert_eq!(result, Some(ScannedDir::NoVisibleFiles));
     assert!(matches!(
         scanned_dir_to_inventory_source(result.as_ref()),
-        DirInventorySource::AllEntriesExcluded
+        DirInventorySource::NoVisibleFiles
     ));
 }
 
 #[test]
-fn scan_inventory_retains_empty_dir_but_keeps_excluded_only_dir_pruned_when_ignore_empty_false() {
-    let dir = TempDir::new().unwrap();
-    std::fs::write(dir.path().join(".gitignore"), "*.log\n").unwrap();
-    std::fs::create_dir(dir.path().join("empty")).unwrap();
-    std::fs::create_dir(dir.path().join("logs")).unwrap();
-    std::fs::write(dir.path().join("logs").join("debug.log"), "").unwrap();
-    let mut config = config_with(&[], true);
-    config.structure.ignore_empty_dirs = false;
-    let ctx = context_rooted_at(dir.path(), &config);
-
-    let Some(ScannedDir::Active(stats)) =
-        scan_dir_inventory(&ctx, &dir.path().join("empty"), Path::new("empty")).unwrap()
-    else {
-        panic!("empty dir should remain active when ignore_empty_dirs = false");
-    };
-
-    assert!(stats.files.is_empty());
-    assert!(stats.dirs.is_empty());
-    assert_eq!(stats.empty_dir_pruning, EmptyDirPruning::Disabled);
-
-    let logs = scan_dir_inventory(&ctx, &dir.path().join("logs"), Path::new("logs")).unwrap();
-    assert_eq!(logs, Some(ScannedDir::AllEntriesExcluded));
-}
-
-#[test]
-fn scan_inventory_tallies_only_physically_empty_child_dirs_on_parent() {
+fn scan_inventory_tallies_all_no_visible_files_child_dirs_on_parent() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join(".gitignore"), "*.log\n").unwrap();
     std::fs::create_dir_all(dir.path().join("pkg").join("active")).unwrap();
@@ -171,13 +146,8 @@ fn scan_inventory_tallies_only_physically_empty_child_dirs_on_parent() {
     };
 
     assert_eq!(stats.dirs, vec![OsString::from("active")]);
-    // Only empty1 is physically empty; logs is excluded-only and not counted as empty.
-    assert_eq!(
-        stats.empty_dir_pruning,
-        EmptyDirPruning::Enabled {
-            ignored_empty_dirs: 1
-        }
-    );
+    // Both empty1 and gitignored-only logs have no visible files and are tallied cleanly.
+    assert_eq!(stats.ignored_empty_dirs, 2);
 }
 
 #[test]
@@ -201,7 +171,7 @@ fn scan_inventory_outside_config_root_scans_directory_as_own_root() {
 }
 
 #[test]
-fn scan_inventory_outside_config_root_reports_empty_directory_as_empty() {
+fn scan_inventory_outside_config_root_reports_empty_directory_as_no_visible_files() {
     let workspace = TempDir::new().unwrap();
     let project = workspace.path().join("project");
     let outside = workspace.path().join("outside_empty");
@@ -213,5 +183,5 @@ fn scan_inventory_outside_config_root_reports_empty_directory_as_empty() {
 
     let result = scan_dir_inventory(&ctx, &outside, &logical).unwrap();
 
-    assert_eq!(result, Some(ScannedDir::Empty));
+    assert_eq!(result, Some(ScannedDir::NoVisibleFiles));
 }

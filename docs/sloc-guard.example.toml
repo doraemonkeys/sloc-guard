@@ -81,7 +81,6 @@ max_files = 30                       # Max files per directory
 max_dirs = 10                        # Max subdirectories per directory
 max_depth = 8                        # Max nesting depth
 warn_threshold = 0.8                 # Warn at 80% of limits
-ignore_empty_dirs = true             # Ignore physically empty dirs (default: true; set false to check empty dirs)
 # Don't count these toward file/dir limits. Bare names match by basename
 # everywhere; path-qualified globs (e.g. "web/**/*_test.go") match relative to
 # the config root, so per-area exclusions work here without needing a rule.

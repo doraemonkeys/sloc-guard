@@ -152,22 +152,22 @@ pub struct StructureCounts {
 ///
 /// The CLI inventories a directory by scanning under the loaded
 /// configuration's exclusion regime (`scanner.exclude`, gitignore, no-follow
-/// symlink handling, and optional empty-directory pruning) — the same regime
-/// `check` scans under. Check-time CLI flags (`--exclude`, `--no-gitignore`,
-/// scan roots) can still change what `check` sees; that residual divergence is
-/// not knowable from configuration and is labeled, not resolved, in the output.
+/// symlink handling, and empty-directory pruning for directory limits) — the
+/// same regime `check` scans under. Check-time CLI flags (`--exclude`,
+/// `--no-gitignore`, scan roots) can still change what `check` sees; that
+/// residual divergence is not knowable from configuration and is labeled, not
+/// resolved, in the output.
 #[derive(Debug, Clone, Copy)]
 pub enum DirInventorySource<'a> {
-    /// Roster produced by the config-driven scan (including its empty-dir
-    /// pruning state on [`super::DirStats::empty_dir_pruning`]).
+    /// Roster produced by the config-driven scan (including immediate empty
+    /// child counts on [`super::DirStats::ignored_empty_dirs`]).
     ConfiguredScan(&'a super::DirStats),
-    /// The config-driven scan reached this directory, its subtree is physically
-    /// empty, and `structure.ignore_empty_dirs` is enabled, so `check` ignores it.
-    Empty,
-    /// The config-driven scan reached this directory, its subtree has physical
-    /// entries on disk, and every entry was excluded by `.gitignore`,
-    /// `scanner.exclude`, or no-follow symlink handling, so `check` ignores it.
-    AllEntriesExcluded,
+    /// The config-driven scan reached this directory, but its subtree contains
+    /// no visible regular files (physically empty, nested empty chain, or all
+    /// entries excluded by `.gitignore`, `scanner.exclude`, or unfollowed
+    /// symlinks). Excluded from `max_dirs`/`max_depth`; directory allow/deny
+    /// policies still apply.
+    NoVisibleFiles,
     /// The config-driven scan never reaches this directory (scanner.exclude,
     /// gitignore, or symlink handling prunes it), so `check` has nothing to
     /// count here.
@@ -187,13 +187,12 @@ pub enum DirInventory {
     /// Counts measured from the config-driven scan's roster.
     ConfiguredScan {
         counts: StructureCounts,
-        empty_dir_pruning: super::EmptyDirPruning,
+        ignored_empty_dirs: usize,
     },
-    /// Directory subtree is physically empty and ignored by `structure.ignore_empty_dirs`.
-    Empty,
-    /// Directory subtree contains only excluded entries (`.gitignore`,
-    /// `scanner.exclude`, or unfollowed symlinks), so `check` ignores it.
-    AllEntriesExcluded,
+    /// Directory subtree contains no visible regular files, so `check` skips
+    /// it for `max_dirs`/`max_depth` limits (directory allow/deny policies still
+    /// apply).
+    NoVisibleFiles,
     /// The config-driven scan excludes this directory; `check` does not
     /// evaluate limits for it under this configuration.
     ExcludedFromScan,

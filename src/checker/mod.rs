@@ -11,9 +11,7 @@ pub use explain::{
 };
 pub use result::CheckResult;
 pub use structure::StructureChecker;
-pub use structure::violation::{
-    DirStats, EmptyDirPruning, StructureViolation, ViolationCategory, ViolationType,
-};
+pub use structure::violation::{DirStats, StructureViolation, ViolationCategory, ViolationType};
 pub use threshold::ThresholdChecker;
 
 use std::path::Path;

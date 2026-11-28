@@ -162,8 +162,7 @@ fn scan_with_structure_empty_directory_is_ignored() {
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
     assert!(result.dir_stats(&empty_dir).is_none());
-    assert!(result.is_empty_dir(&empty_dir));
-    assert!(!result.has_all_entries_excluded(&empty_dir));
+    assert!(result.has_no_visible_files(&empty_dir));
 }
 
 #[test]

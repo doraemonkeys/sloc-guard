@@ -3,7 +3,7 @@ use std::path::Path;
 
 use crate::checker::{
     ContentExplanation, ContentRuleMatch, CountExcludeSource, DirInventory, DirInventorySource,
-    EmptyDirPruning, MatchStatus, StructureExplanation, StructureRuleMatch, WarnAtSource,
+    MatchStatus, StructureExplanation, StructureRuleMatch, WarnAtSource,
 };
 use crate::cli::{Cli, ExplainArgs, ExplainFormat};
 use crate::config::FetchPolicy;
@@ -141,8 +141,7 @@ pub(super) const fn scanned_dir_to_inventory_source(
 ) -> DirInventorySource<'_> {
     match scanned {
         Some(ScannedDir::Active(stats)) => DirInventorySource::ConfiguredScan(stats),
-        Some(ScannedDir::Empty) => DirInventorySource::Empty,
-        Some(ScannedDir::AllEntriesExcluded) => DirInventorySource::AllEntriesExcluded,
+        Some(ScannedDir::NoVisibleFiles) => DirInventorySource::NoVisibleFiles,
         None => DirInventorySource::ExcludedFromScan,
     }
 }
@@ -150,11 +149,11 @@ pub(super) const fn scanned_dir_to_inventory_source(
 /// Inventory a directory's immediate children via the config-driven scan.
 ///
 /// Runs the same structure-aware scan `check` runs — scanner excludes,
-/// gitignore, optional empty-directory pruning, and no-follow symlink handling
-/// included — rooted at the configuration root, so a directory the scan prunes
-/// or ignores surfaces honestly here instead of pretending `check` evaluates it.
-/// A directory outside the configuration root is scanned as its own root,
-/// mirroring `check <dir>`.
+/// gitignore, empty-directory pruning for directory limits, and no-follow
+/// symlink handling included — rooted at the configuration root, so a directory
+/// the scan prunes or skips for directory limits surfaces honestly here instead
+/// of pretending `check` counts it. A directory outside the configuration root
+/// is scanned as its own root, mirroring `check <dir>`.
 /// Returns `None` when the scan itself pruned the directory before visiting it.
 fn scan_dir_inventory(
     ctx: &CheckContext,
@@ -333,26 +332,12 @@ fn format_structure_text(exp: &StructureExplanation) -> String {
     match &exp.inventory {
         DirInventory::ConfiguredScan {
             counts,
-            empty_dir_pruning,
+            ignored_empty_dirs,
         } => {
-            let (empty_suffix, scan_regime) = match empty_dir_pruning {
-                EmptyDirPruning::Enabled {
-                    ignored_empty_dirs: 0,
-                } => (
-                    String::new(),
-                    "scanner excludes + gitignore + empty-dir pruning",
-                ),
-                EmptyDirPruning::Enabled {
-                    ignored_empty_dirs: 1,
-                } => (
-                    " (1 empty dir ignored)".to_string(),
-                    "scanner excludes + gitignore + empty-dir pruning",
-                ),
-                EmptyDirPruning::Enabled { ignored_empty_dirs } => (
-                    format!(" ({ignored_empty_dirs} empty dirs ignored)"),
-                    "scanner excludes + gitignore + empty-dir pruning",
-                ),
-                EmptyDirPruning::Disabled => (String::new(), "scanner excludes + gitignore"),
+            let empty_suffix = match *ignored_empty_dirs {
+                0 => String::new(),
+                1 => " (1 empty dir ignored)".to_string(),
+                count => format!(" ({count} empty dirs ignored)"),
             };
             let _ = writeln!(
                 output,
@@ -362,19 +347,13 @@ fn format_structure_text(exp: &StructureExplanation) -> String {
                 counts.raw_dir_count,
                 counts.effective_dir_count
             );
-            let _ = writeln!(
-                output,
-                "  Note:    counts reflect the configured scan ({scan_regime}); check-time CLI flags such as --exclude are not visible here",
+            output.push_str(
+                "  Note:    counts reflect the configured scan (scanner excludes + gitignore + empty-dir pruning); check-time CLI flags such as --exclude are not visible here\n",
             );
         }
-        DirInventory::Empty => {
+        DirInventory::NoVisibleFiles => {
             output.push_str(
-                "  Counts:  ignored - directory subtree is physically empty (set [structure] ignore_empty_dirs = false to check empty directories)\n",
-            );
-        }
-        DirInventory::AllEntriesExcluded => {
-            output.push_str(
-                "  Counts:  ignored - all entries in this directory subtree are excluded by scanner excludes, .gitignore, or symlink handling\n",
+                "  Counts:  skipped - no visible files in directory subtree (excluded from max_dirs/max_depth; add .gitkeep to include)\n",
             );
         }
         DirInventory::ExcludedFromScan => {

@@ -91,6 +91,19 @@ impl StructureChecker {
             || !self.rules.is_empty()
     }
 
+    /// Returns `true` if any finite `max_dirs` or `max_depth` limit is configured
+    /// globally or in a rule (the directory limits affected by empty-directory pruning).
+    #[must_use]
+    pub fn has_dir_or_depth_limits(&self) -> bool {
+        let is_finite_limit = |limit: Option<i64>| limit.is_some_and(|v| v != UNLIMITED);
+        is_finite_limit(self.max_dirs)
+            || is_finite_limit(self.max_depth)
+            || self
+                .rules
+                .iter()
+                .any(|rule| is_finite_limit(rule.max_dirs) || is_finite_limit(rule.max_depth))
+    }
+
     /// Get limits for a directory path.
     /// Returns a `StructureLimits` struct with all applicable limits.
     /// A limit of `-1` (UNLIMITED) means no check should be performed.
@@ -636,11 +649,10 @@ impl StructureChecker {
                         effective_file_count,
                         effective_dir_count,
                     },
-                    empty_dir_pruning: stats.empty_dir_pruning,
+                    ignored_empty_dirs: stats.ignored_empty_dirs,
                 }
             }
-            DirInventorySource::Empty => DirInventory::Empty,
-            DirInventorySource::AllEntriesExcluded => DirInventory::AllEntriesExcluded,
+            DirInventorySource::NoVisibleFiles => DirInventory::NoVisibleFiles,
             DirInventorySource::ExcludedFromScan => DirInventory::ExcludedFromScan,
             DirInventorySource::NotScanned => DirInventory::NotScanned,
         };

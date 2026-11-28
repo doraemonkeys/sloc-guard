@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use crate::checker::{DirInventorySource, EmptyDirPruning};
+use crate::checker::DirInventorySource;
 use crate::cli::ExplainFormat;
 use crate::config::{Config, ContentConfig, ContentRule, StructureConfig, StructureRule};
 
@@ -385,7 +385,7 @@ fn count_exclude_inventory() -> crate::checker::DirStats {
     crate::checker::DirStats {
         files: vec!["a.rs".into(), "README.md".into(), "x.gen".into()],
         dirs: vec!["build".into()],
-        empty_dir_pruning: EmptyDirPruning::default(),
+        ignored_empty_dirs: 0,
         depth: 2,
     }
 }
@@ -478,61 +478,45 @@ fn format_structure_json_distinguishes_not_scanned_from_no_hits() {
 }
 
 #[test]
-fn format_structure_text_labels_empty_directory_with_opt_out_hint() {
+fn format_structure_text_labels_no_visible_files_directory() {
     let checker = crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
 
-    let explanation = checker.explain(&PathBuf::from("src/api"), DirInventorySource::Empty);
+    let explanation = checker.explain(
+        &PathBuf::from("src/api"),
+        DirInventorySource::NoVisibleFiles,
+    );
     let output = format_structure_explanation(&explanation, ExplainFormat::Text).unwrap();
 
-    assert!(output.contains("Counts:  ignored - directory subtree is physically empty"));
-    assert!(output.contains("ignore_empty_dirs = false"));
+    assert!(output.contains("Counts:  skipped - no visible files in directory subtree"));
+    assert!(output.contains("add .gitkeep to include"));
     assert!(!output.contains("raw ->"));
     assert!(!output.contains("excluded:"));
 }
 
 #[test]
-fn format_structure_json_labels_empty_directory() {
-    let checker = crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
-
-    let explanation = checker.explain(&PathBuf::from("src/api"), DirInventorySource::Empty);
-    let output = format_structure_explanation(&explanation, ExplainFormat::Json).unwrap();
-
-    let parsed: serde_json::Value = serde_json::from_str(&output).expect("Invalid JSON output");
-    assert_eq!(parsed["inventory"]["basis"], "empty");
-    assert!(parsed["inventory"].get("counts").is_none());
-    assert!(parsed["count_exclude"][0].get("hits").is_none());
-}
-
-#[test]
-fn format_structure_text_and_json_label_all_entries_excluded_directory() {
+fn format_structure_json_labels_no_visible_files_directory() {
     let checker = crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
 
     let explanation = checker.explain(
-        &PathBuf::from("src/logs"),
-        DirInventorySource::AllEntriesExcluded,
+        &PathBuf::from("src/api"),
+        DirInventorySource::NoVisibleFiles,
     );
-    let text = format_structure_explanation(&explanation, ExplainFormat::Text).unwrap();
-    assert!(text.contains("Counts:  ignored - all entries in this directory subtree are excluded"));
-    assert!(text.contains("symlink handling"));
-    assert!(!text.contains("raw ->"));
+    let output = format_structure_explanation(&explanation, ExplainFormat::Json).unwrap();
 
-    let json_str = format_structure_explanation(&explanation, ExplainFormat::Json).unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(&json_str).expect("Invalid JSON output");
-    assert_eq!(parsed["inventory"]["basis"], "all_entries_excluded");
+    let parsed: serde_json::Value = serde_json::from_str(&output).expect("Invalid JSON output");
+    assert_eq!(parsed["inventory"]["basis"], "no_visible_files");
     assert!(parsed["inventory"].get("counts").is_none());
     assert!(parsed["count_exclude"][0].get("hits").is_none());
 }
 
 #[test]
-fn format_structure_text_surfaces_ignored_empty_child_dirs_and_regime() {
+fn format_structure_text_and_json_surface_ignored_empty_child_dirs() {
     let checker = crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
 
     let one_empty = crate::checker::DirStats {
         files: vec!["a.rs".into()],
         dirs: vec!["sub".into()],
-        empty_dir_pruning: EmptyDirPruning::Enabled {
-            ignored_empty_dirs: 1,
-        },
+        ignored_empty_dirs: 1,
         depth: 1,
     };
     let out_one = format_structure_explanation(
@@ -547,9 +531,7 @@ fn format_structure_text_surfaces_ignored_empty_child_dirs_and_regime() {
     assert!(out_one.contains("scanner excludes + gitignore + empty-dir pruning"));
 
     let two_empty = crate::checker::DirStats {
-        empty_dir_pruning: EmptyDirPruning::Enabled {
-            ignored_empty_dirs: 2,
-        },
+        ignored_empty_dirs: 2,
         ..one_empty
     };
     let out_two = format_structure_explanation(
@@ -571,50 +553,8 @@ fn format_structure_text_surfaces_ignored_empty_child_dirs_and_regime() {
     )
     .unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&json_two).unwrap();
-    assert_eq!(parsed["inventory"]["empty_dir_pruning"]["mode"], "enabled");
-    assert_eq!(
-        parsed["inventory"]["empty_dir_pruning"]["ignored_empty_dirs"],
-        2
-    );
-    assert!(
-        parsed["inventory"]["counts"]
-            .get("ignored_empty_dir_count")
-            .is_none()
-    );
-}
-
-#[test]
-fn format_structure_text_note_omits_empty_pruning_when_disabled() {
-    let config = StructureConfig {
-        max_dirs: Some(5),
-        ignore_empty_dirs: false,
-        ..Default::default()
-    };
-    let checker = crate::checker::StructureChecker::new(&config).unwrap();
-    let stats = crate::checker::DirStats {
-        files: vec!["a.rs".into()],
-        dirs: vec!["empty".into()],
-        empty_dir_pruning: EmptyDirPruning::Disabled,
-        depth: 1,
-    };
-
-    let explanation = checker.explain(
-        &PathBuf::from("src"),
-        DirInventorySource::ConfiguredScan(&stats),
-    );
-    let output = format_structure_explanation(&explanation, ExplainFormat::Text).unwrap();
-
-    assert!(output.contains("(scanner excludes + gitignore);"));
-    assert!(!output.contains("empty-dir pruning"));
-
-    let json_str = format_structure_explanation(&explanation, ExplainFormat::Json).unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
-    assert_eq!(parsed["inventory"]["empty_dir_pruning"]["mode"], "disabled");
-    assert!(
-        parsed["inventory"]["empty_dir_pruning"]
-            .get("ignored_empty_dirs")
-            .is_none()
-    );
+    assert_eq!(parsed["inventory"]["basis"], "configured_scan");
+    assert_eq!(parsed["inventory"]["ignored_empty_dirs"], 2);
 }
 
 #[test]

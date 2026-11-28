@@ -529,25 +529,6 @@ fn cli_check_count_blank() {
 }
 
 #[test]
-fn cli_check_empty_dirs() {
-    let default_cli = Cli::parse_from(["sloc-guard", "check"]);
-    match default_cli.command {
-        Commands::Check(args) => {
-            assert!(!args.check_empty_dirs);
-        }
-        _ => panic!("Expected Check command"),
-    }
-
-    let cli = Cli::parse_from(["sloc-guard", "check", "--check-empty-dirs"]);
-    match cli.command {
-        Commands::Check(args) => {
-            assert!(args.check_empty_dirs);
-        }
-        _ => panic!("Expected Check command"),
-    }
-}
-
-#[test]
 fn cli_check_warn_threshold() {
     let cli = Cli::parse_from(["sloc-guard", "check", "--warn-threshold", "0.8"]);
     match cli.command {

@@ -13,28 +13,8 @@ fn scan_result_default() {
     let result = ScanResult::default();
     assert!(result.files.is_empty());
     assert!(result.directories.is_empty());
-    assert!(!result.has_active_dirs());
     assert_eq!(result.total_ignored_empty_dirs(), 0);
-    assert_eq!(result.total_excluded_only_dirs(), 0);
     assert!(result.allowlist_violations.is_empty());
-}
-
-#[test]
-fn structure_scan_config_defaults_ignore_empty_dirs_to_true() {
-    assert!(StructureScanConfig::default().ignore_empty_dirs);
-    assert!(
-        StructureScanConfig::builder()
-            .build()
-            .unwrap()
-            .ignore_empty_dirs
-    );
-    assert!(
-        !StructureScanConfig::builder()
-            .ignore_empty_dirs(false)
-            .build()
-            .unwrap()
-            .ignore_empty_dirs
-    );
 }
 
 // =============================================================================

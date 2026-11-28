@@ -464,8 +464,6 @@ fn root_scope_directory_allowlist_checks_children_but_not_project_root() {
     let disallowed = temp_dir.path().join("vendor");
     std::fs::create_dir(&allowed).unwrap();
     std::fs::create_dir(&disallowed).unwrap();
-    std::fs::write(allowed.join("lib.rs"), "").unwrap();
-    std::fs::write(disallowed.join("lib.rs"), "").unwrap();
 
     let allowlist_rule = AllowlistRuleBuilder::new(".".to_string())
         .with_allow_dirs(vec!["src".to_string()])
@@ -501,8 +499,6 @@ fn global_directory_allowlist_does_not_check_project_root_itself() {
     let disallowed = temp_dir.path().join("vendor");
     std::fs::create_dir(&allowed).unwrap();
     std::fs::create_dir(&disallowed).unwrap();
-    std::fs::write(allowed.join("lib.rs"), "").unwrap();
-    std::fs::write(disallowed.join("lib.rs"), "").unwrap();
 
     let config = StructureScanConfig::new(TestConfigParams {
         global_allow_dirs: vec!["src".to_string()],
@@ -534,8 +530,6 @@ fn unrooted_global_directory_allowlist_does_not_check_scan_root_itself() {
     let disallowed = temp_dir.path().join("vendor");
     std::fs::create_dir(&allowed).unwrap();
     std::fs::create_dir(&disallowed).unwrap();
-    std::fs::write(allowed.join("lib.rs"), "").unwrap();
-    std::fs::write(disallowed.join("lib.rs"), "").unwrap();
 
     let config = StructureScanConfig::new(TestConfigParams {
         global_allow_dirs: vec!["src".to_string()],

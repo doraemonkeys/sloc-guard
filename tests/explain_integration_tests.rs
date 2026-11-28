@@ -293,7 +293,7 @@ max_dirs = 5
 // =============================================================================
 
 #[test]
-fn explain_empty_directory_reports_empty_basis() {
+fn explain_empty_directory_reports_no_visible_files_basis() {
     let fixture = TestFixture::new();
     fixture.create_config(CONFIG_WITH_STRUCTURE_RULES);
     fixture.create_dir("src/empty_dir");
@@ -304,9 +304,9 @@ fn explain_empty_directory_reports_empty_basis() {
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "Counts:  ignored - directory subtree is physically empty",
+            "Counts:  skipped - no visible files in directory subtree",
         ))
-        .stdout(predicate::str::contains("ignore_empty_dirs = false"));
+        .stdout(predicate::str::contains("add .gitkeep to include"));
 
     let output = sloc_guard!()
         .current_dir(fixture.path())
@@ -317,11 +317,11 @@ fn explain_empty_directory_reports_empty_basis() {
         .stdout
         .clone();
     let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(json["inventory"]["basis"], "empty");
+    assert_eq!(json["inventory"]["basis"], "no_visible_files");
 }
 
 #[test]
-fn explain_all_entries_excluded_directory_reports_distinct_basis() {
+fn explain_gitignored_only_directory_reports_no_visible_files_and_tallies_on_parent() {
     let fixture = TestFixture::new();
     fixture.create_config(
         r#"
@@ -346,7 +346,7 @@ max_dirs = 5
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "Counts:  ignored - all entries in this directory subtree are excluded",
+            "Counts:  skipped - no visible files in directory subtree",
         ));
 
     let logs_json_out = sloc_guard!()
@@ -358,9 +358,9 @@ max_dirs = 5
         .stdout
         .clone();
     let logs_json: serde_json::Value = serde_json::from_slice(&logs_json_out).unwrap();
-    assert_eq!(logs_json["inventory"]["basis"], "all_entries_excluded");
+    assert_eq!(logs_json["inventory"]["basis"], "no_visible_files");
 
-    // Parent src tallies only the physically empty dir, not the gitignored logs dir.
+    // Parent src tallies both empty_dir and gitignored-only logs in ignored_empty_dirs.
     let src_json_out = sloc_guard!()
         .current_dir(fixture.path())
         .args(["explain", "src", "--format", "json"])
@@ -371,14 +371,7 @@ max_dirs = 5
         .clone();
     let src_json: serde_json::Value = serde_json::from_slice(&src_json_out).unwrap();
     assert_eq!(src_json["inventory"]["counts"]["raw_dir_count"], 1);
-    assert_eq!(
-        src_json["inventory"]["empty_dir_pruning"]["mode"],
-        "enabled"
-    );
-    assert_eq!(
-        src_json["inventory"]["empty_dir_pruning"]["ignored_empty_dirs"],
-        1
-    );
+    assert_eq!(src_json["inventory"]["ignored_empty_dirs"], 2);
 }
 
 #[test]
@@ -409,47 +402,8 @@ fn explain_parent_directory_surfaces_ignored_empty_subdirs() {
         .clone();
     let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(json["inventory"]["basis"], "configured_scan");
-    assert_eq!(json["inventory"]["empty_dir_pruning"]["mode"], "enabled");
     assert_eq!(json["inventory"]["counts"]["raw_dir_count"], 1);
-    assert_eq!(
-        json["inventory"]["empty_dir_pruning"]["ignored_empty_dirs"],
-        2
-    );
-}
-
-#[test]
-fn explain_empty_directory_reports_counts_when_ignore_empty_dirs_is_false() {
-    let fixture = TestFixture::new();
-    fixture.create_config(
-        r#"
-version = "2"
-
-[structure]
-max_files = 10
-max_dirs = 5
-ignore_empty_dirs = false
-"#,
-    );
-    fixture.create_dir("src/empty_dir");
-
-    let output = sloc_guard!()
-        .current_dir(fixture.path())
-        .args(["explain", "src/empty_dir", "--format", "json"])
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(json["inventory"]["basis"], "configured_scan");
-    assert_eq!(json["inventory"]["empty_dir_pruning"]["mode"], "disabled");
-    assert!(
-        json["inventory"]["empty_dir_pruning"]
-            .get("ignored_empty_dirs")
-            .is_none()
-    );
-    assert_eq!(json["inventory"]["counts"]["raw_file_count"], 0);
-    assert_eq!(json["inventory"]["counts"]["raw_dir_count"], 0);
+    assert_eq!(json["inventory"]["ignored_empty_dirs"], 2);
 }
 
 #[test]

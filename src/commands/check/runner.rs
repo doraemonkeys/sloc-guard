@@ -35,7 +35,6 @@ use crate::commands::context::{
 };
 use crate::output::{ColorMode, ErrorOutput};
 use crate::project::ProjectPaths;
-use crate::scanner::ScanResult;
 
 /// Options for running a check with injected context.
 ///
@@ -354,7 +353,7 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
     }
 
     if !skip_structure_checks && let Some(ref scan_result) = scan_result {
-        print_ignored_dirs_notice(scan_result, config, args, cli);
+        print_ignored_empty_dirs_verbose_notice(scan_result, ctx, cli);
     }
 
     // 6. Save cache if not disabled (errors are non-critical)
@@ -447,155 +446,40 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
     Ok(exit_code)
 }
 
-const EMPTY_DIRS_SUGGESTION: &str = "Pass `--check-empty-dirs` or set `ignore_empty_dirs = false` under `[structure]` to check empty directories";
-const EMPTY_DIRS_NO_CONFIG_SUGGESTION: &str =
-    "Pass `--check-empty-dirs` to check empty directories";
-
-/// Which actionable opt-out hint to display when empty directories are ignored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EmptyDirsHintMode {
-    /// Configuration files are in play; suggest both CLI and TOML options.
-    CliOrConfig,
-    /// Running with `--no-config`; only the CLI flag is actionable.
-    CliOnly,
-}
-
-impl EmptyDirsHintMode {
-    const fn suggestion(self) -> &'static str {
-        match self {
-            Self::CliOrConfig => EMPTY_DIRS_SUGGESTION,
-            Self::CliOnly => EMPTY_DIRS_NO_CONFIG_SUGGESTION,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct IgnoredDirsNoticeInput {
-    pub has_active_dirs: bool,
-    pub ignored_empty: usize,
-    pub excluded_only: usize,
-    pub quiet: bool,
-    pub verbose: u8,
-    pub human_text: bool,
-    pub hint_mode: EmptyDirsHintMode,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IgnoredDirsNotice {
-    pub message: String,
-    pub suggestion: Option<&'static str>,
-}
-
-const fn dir_noun(count: usize) -> &'static str {
-    if count == 1 {
-        "directory"
-    } else {
-        "directories"
-    }
-}
-
-/// Decide whether to emit a stderr notice about ignored empty or excluded-only directories.
+/// Format the verbose-only stderr notice when empty directories are omitted from directory limits.
 ///
-/// High-frequency runs on populated repositories stay silent unless `-v` is passed.
-/// When zero active directories remain and at least one physically empty directory was ignored,
-/// text output announces the skip even without `-v` so ad-hoc checks on empty (or mixed
-/// empty/excluded-only) directory trees do not silently look like passing structure rules.
-///
-/// Unlike [`crate::commands::config_notice::select_config_notice`], the zero-active notice
-/// intentionally does not require `stderr_is_terminal`: non-interactive CI text logs should
-/// still surface that zero directory checks ran, while structured output formats (`--format
-/// json`/SARIF/etc.) stay clean unless `-v` is explicitly requested.
+/// Regular runs stay silent even when every scanned directory has no visible files,
+/// keeping CLI output noise-free while surfacing omitted counts under `-v`.
 #[must_use]
-pub fn select_ignored_dirs_notice(
-    checks_directories: bool,
-    input: IgnoredDirsNoticeInput,
-) -> Option<IgnoredDirsNotice> {
-    if input.quiet || !checks_directories {
-        return None;
-    }
-
-    let empty_suggestion = input.hint_mode.suggestion();
-
-    if !input.has_active_dirs && input.ignored_empty > 0 && (input.human_text || input.verbose > 0)
-    {
-        let message = match (input.ignored_empty, input.excluded_only) {
-            (1, 0) => {
-                "The scanned directory is empty and was ignored; no structure checks were evaluated."
-                    .to_string()
-            }
-            (empty, 0) => format!(
-                "All {empty} scanned directories are empty and were ignored; no structure checks were evaluated."
-            ),
-            (empty, excluded) => format!(
-                "Ignored {empty} empty {} and skipped {excluded} {} whose entries are all excluded; no structure checks were evaluated.",
-                dir_noun(empty),
-                dir_noun(excluded)
-            ),
-        };
-        return Some(IgnoredDirsNotice {
-            message,
-            suggestion: Some(empty_suggestion),
-        });
-    }
-
-    if input.verbose == 0 {
-        return None;
-    }
-
-    match (input.ignored_empty, input.excluded_only) {
-        (0, 0) => None,
-        (empty, 0) => Some(IgnoredDirsNotice {
-            message: format!("Ignored {empty} empty {}.", dir_noun(empty)),
-            suggestion: Some(empty_suggestion),
-        }),
-        (0, excluded) => Some(IgnoredDirsNotice {
-            message: format!(
-                "Skipped {excluded} {} whose entries are all excluded.",
-                dir_noun(excluded)
-            ),
-            suggestion: None,
-        }),
-        (empty, excluded) => Some(IgnoredDirsNotice {
-            message: format!(
-                "Ignored {empty} empty {} and skipped {excluded} {} whose entries are all excluded.",
-                dir_noun(empty),
-                dir_noun(excluded)
-            ),
-            suggestion: Some(empty_suggestion),
-        }),
+pub fn format_ignored_empty_dirs_verbose_notice(ignored_empty: usize) -> Option<String> {
+    match ignored_empty {
+        0 => None,
+        1 => Some("Ignored 1 empty directory for directory limits.".to_string()),
+        count => Some(format!(
+            "Ignored {count} empty directories for directory limits."
+        )),
     }
 }
 
-/// Emit a stderr notice when empty or excluded-only directories were omitted during structure checks.
-fn print_ignored_dirs_notice(
-    scan_result: &ScanResult,
-    config: &crate::config::Config,
-    args: &CheckArgs,
+fn print_ignored_empty_dirs_verbose_notice(
+    scan_result: &crate::scanner::ScanResult,
+    ctx: &CheckContext,
     cli: &Cli,
 ) {
-    let hint_mode = if cli.no_config {
-        EmptyDirsHintMode::CliOnly
-    } else {
-        EmptyDirsHintMode::CliOrConfig
-    };
-    let notice = select_ignored_dirs_notice(
-        config.structure.checks_directories(),
-        IgnoredDirsNoticeInput {
-            has_active_dirs: scan_result.has_active_dirs(),
-            ignored_empty: scan_result.total_ignored_empty_dirs(),
-            excluded_only: scan_result.total_excluded_only_dirs(),
-            quiet: cli.quiet,
-            verbose: cli.verbose,
-            human_text: args.format == OutputFormat::Text,
-            hint_mode,
-        },
-    );
-    if let Some(notice) = notice {
+    if cli.quiet || cli.verbose == 0 {
+        return;
+    }
+    if !ctx
+        .structure_checker
+        .as_ref()
+        .is_some_and(crate::checker::StructureChecker::has_dir_or_depth_limits)
+    {
+        return;
+    }
+    if let Some(message) =
+        format_ignored_empty_dirs_verbose_notice(scan_result.total_ignored_empty_dirs())
+    {
         let color_mode = color_choice_to_mode(cli.color);
-        ErrorOutput::new(color_mode).print_info_with_detail(
-            &notice.message,
-            None,
-            notice.suggestion,
-        );
+        ErrorOutput::new(color_mode).print_info_with_detail(&message, None, None);
     }
 }

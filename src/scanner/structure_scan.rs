@@ -1,25 +1,18 @@
 use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use super::{FileFilter, ScanResult, ScannedDir, StructureScanConfig};
-use crate::checker::{DirStats, EmptyDirPruning, StructureViolation};
+use crate::checker::{DirStats, StructureViolation};
 use crate::project::{ProjectPaths, normalize_for_matching};
 
 /// Helper state for structure-aware scanning.
 ///
 /// Shared by both walkdir-based and gitignore-aware directory traversals so
-/// directory inventory collection, allow/deny policy checks, and pruning
-/// classification behave identically under either walker.
+/// directory inventory collection, allow/deny policy checks, and empty-directory
+/// pruning for directory limits behave identically under either walker.
 pub(super) struct StructureScanState<'a> {
     result: ScanResult,
     dir_entries: HashMap<PathBuf, DirStats>,
-    /// Visited directories in traversal order so deferred directory policy
-    /// checks produce violations in deterministic order.
-    visited_dirs: Vec<PathBuf>,
-    /// Directories where traversal observed at least one direct entry that was
-    /// filtered out (`scanner.exclude` file or unfollowed symlink).
-    excluded_direct_entry_dirs: HashSet<PathBuf>,
     structure_config: Option<&'a StructureScanConfig>,
     project_paths: ProjectPaths,
     scanner_project_paths: ProjectPaths,
@@ -36,8 +29,6 @@ impl<'a> StructureScanState<'a> {
         Self {
             result: ScanResult::default(),
             dir_entries: HashMap::new(),
-            visited_dirs: Vec::new(),
-            excluded_direct_entry_dirs: HashSet::new(),
             structure_config,
             project_paths,
             scanner_project_paths,
@@ -52,8 +43,7 @@ impl<'a> StructureScanState<'a> {
         filter: &impl FileFilter,
         abs_path: &Path,
     ) {
-        // Check scanner_exclude - skip entry entirely, but record on parent so
-        // finalize() distinguishes filter-emptied dirs from physically empty ones.
+        // Check scanner_exclude - skip entry entirely.
         if filter.is_scanner_excluded(path)
             || self.structure_config.is_some_and(|cfg| {
                 cfg.is_scanner_excluded_with_namespaces(
@@ -64,9 +54,6 @@ impl<'a> StructureScanState<'a> {
                 )
             })
         {
-            if let Some(parent) = path.parent() {
-                self.excluded_direct_entry_dirs.insert(parent.to_path_buf());
-            }
             return;
         }
 
@@ -92,13 +79,6 @@ impl<'a> StructureScanState<'a> {
             }
 
             self.check_allowlist_violations(path, parent, abs_path);
-        }
-    }
-
-    /// Record an unfollowed symlink so its parent is not misclassified as physically empty.
-    pub(super) fn process_symlink(&mut self, path: &Path) {
-        if let Some(parent) = path.parent() {
-            self.excluded_direct_entry_dirs.insert(parent.to_path_buf());
         }
     }
 
@@ -190,11 +170,10 @@ impl<'a> StructureScanState<'a> {
     }
 
     pub(super) fn process_directory(&mut self, path: &Path, depth: usize) {
-        // Directory allow/deny policy checks are deferred to finalize() so
-        // pruned directories (physically empty when ignore_empty_dirs is enabled,
-        // or filter-emptied) are excluded consistently across quotas, depth
-        // limits, and allow/deny rules.
-        self.visited_dirs.push(path.to_path_buf());
+        // Directory allow/deny policies apply to every reached directory (even when
+        // empty), whereas empty-directory pruning applies only to directory limits
+        // (max_dirs / max_depth) during finalize().
+        self.check_directory_allowlist_violations(path);
 
         // Initialize this directory's stats
         self.dir_entries
@@ -305,162 +284,43 @@ impl<'a> StructureScanState<'a> {
         }
     }
 
-    /// Walk upward from each seed directory, inserting into `target` until leaving
-    /// `dir_entries`, hitting an already-marked ancestor, or reaching `stop_at`.
-    /// Each directory is visited at most once across all seeds: O(D).
-    fn mark_ancestors<'b>(
-        &self,
-        seeds: impl IntoIterator<Item = &'b Path>,
-        target: &mut HashSet<PathBuf>,
-        stop_at: Option<&HashSet<PathBuf>>,
-    ) {
-        for seed in seeds {
-            let mut current = Some(seed);
-            while let Some(path) = current {
-                if !self.dir_entries.contains_key(path)
-                    || stop_at.is_some_and(|boundary| boundary.contains(path))
-                    || !target.insert(path.to_path_buf())
-                {
-                    break;
-                }
-                current = path.parent();
-            }
-        }
-    }
-
-    /// Collect directories whose subtrees contain at least one visible regular file.
+    /// Walk upward from each populated directory to mark all ancestors inside
+    /// `dir_entries`. Each directory is visited at most once: O(D).
     fn collect_file_populated_dirs(&self) -> HashSet<PathBuf> {
         let mut populated = HashSet::new();
-        self.mark_ancestors(
-            self.dir_entries
-                .iter()
-                .filter(|(_, stats)| !stats.files.is_empty())
-                .map(|(path, _)| path.as_path()),
-            &mut populated,
-            None,
-        );
+        for (path, stats) in &self.dir_entries {
+            if stats.files.is_empty() {
+                continue;
+            }
+            let mut current = Some(path.as_path());
+            while let Some(dir) = current {
+                if !self.dir_entries.contains_key(dir) || !populated.insert(dir.to_path_buf()) {
+                    break;
+                }
+                current = dir.parent();
+            }
+        }
         populated
     }
 
-    /// Identify unpopulated directories that physically contain at least one
-    /// excluded entry (gitignored file/dir, `scanner.exclude`'d entry, or symlink).
-    ///
-    /// Populated directories are skipped entirely so normal directories pay
-    /// zero extra filesystem calls.
-    fn collect_direct_excluded_dirs(&self, file_populated: &HashSet<PathBuf>) -> HashSet<PathBuf> {
-        self.dir_entries
-            .iter()
-            .filter(|(path, _)| !file_populated.contains(*path))
-            .filter(|(path, stats)| {
-                self.excluded_direct_entry_dirs.contains(*path)
-                    || has_unvisited_physical_entry(path, &stats.dirs)
-            })
-            .map(|(path, _)| path.clone())
-            .collect()
-    }
-
-    const fn ignore_empty_dirs(&self) -> bool {
-        match self.structure_config {
-            Some(cfg) => cfg.ignore_empty_dirs,
-            None => true,
-        }
-    }
-
     pub(super) fn finalize(mut self) -> ScanResult {
-        let file_populated = self.collect_file_populated_dirs();
-        let direct_excluded = self.collect_direct_excluded_dirs(&file_populated);
-
-        let (active, excluded_subtrees) = if self.ignore_empty_dirs() {
-            let mut excluded_subtrees = HashSet::new();
-            self.mark_ancestors(
-                direct_excluded.iter().map(PathBuf::as_path),
-                &mut excluded_subtrees,
-                Some(&file_populated),
-            );
-            (file_populated, excluded_subtrees)
-        } else {
-            // Retain physically empty leaf directories and all their ancestors;
-            // directories whose subtrees contain only excluded entries stay pruned.
-            let mut active = file_populated;
-            let empty_leaves: Vec<PathBuf> = self
-                .dir_entries
-                .iter()
-                .filter(|(path, stats)| {
-                    !active.contains(*path)
-                        && stats.dirs.is_empty()
-                        && !direct_excluded.contains(*path)
-                })
-                .map(|(path, _)| path.clone())
-                .collect();
-            self.mark_ancestors(empty_leaves.iter().map(PathBuf::as_path), &mut active, None);
-            (active, HashSet::new())
-        };
-
-        let ignore_empty = self.ignore_empty_dirs();
+        let active = self.collect_file_populated_dirs();
         let mut directories = HashMap::with_capacity(self.dir_entries.len());
 
         for (dir_path, mut stats) in std::mem::take(&mut self.dir_entries) {
             if active.contains(&dir_path) {
-                let mut omitted_empty_children = 0usize;
-                stats.dirs.retain(|name| {
-                    let child = dir_path.join(name);
-                    if active.contains(&child) {
-                        true
-                    } else {
-                        if ignore_empty && !excluded_subtrees.contains(&child) {
-                            omitted_empty_children += 1;
-                        }
-                        false
-                    }
-                });
-                stats.empty_dir_pruning = if ignore_empty {
-                    EmptyDirPruning::Enabled {
-                        ignored_empty_dirs: omitted_empty_children,
-                    }
-                } else {
-                    EmptyDirPruning::Disabled
-                };
+                let before = stats.dirs.len();
+                stats
+                    .dirs
+                    .retain(|name| active.contains(&dir_path.join(name)));
+                stats.ignored_empty_dirs = before - stats.dirs.len();
                 directories.insert(dir_path, ScannedDir::Active(stats));
-            } else if !ignore_empty || excluded_subtrees.contains(&dir_path) {
-                directories.insert(dir_path, ScannedDir::AllEntriesExcluded);
             } else {
-                directories.insert(dir_path, ScannedDir::Empty);
-            }
-        }
-
-        for dir_path in std::mem::take(&mut self.visited_dirs) {
-            if active.contains(&dir_path) {
-                self.check_directory_allowlist_violations(&dir_path);
+                directories.insert(dir_path, ScannedDir::NoVisibleFiles);
             }
         }
 
         self.result.directories = directories;
         self.result
     }
-}
-
-/// Check whether `dir_path` physically contains any on-disk entry other than the
-/// child directories already visited during traversal.
-///
-/// Any unvisited entry on an unpopulated directory (which has no visible files)
-/// must have been filtered out by `.gitignore`, `scanner.exclude`, or symlink
-/// handling.
-fn has_unvisited_physical_entry(dir_path: &Path, visited_child_dirs: &[OsString]) -> bool {
-    let Ok(mut entries) = std::fs::read_dir(dir_path) else {
-        // Avoid mislabeling an unreadable directory as physically empty.
-        return true;
-    };
-    if visited_child_dirs.is_empty() {
-        return entries.next().is_some();
-    }
-    let visited: HashSet<&OsStr> = visited_child_dirs.iter().map(OsString::as_os_str).collect();
-    for entry in entries {
-        let Ok(entry) = entry else {
-            return true;
-        };
-        if !visited.contains(entry.file_name().as_os_str()) {
-            return true;
-        }
-    }
-    false
 }

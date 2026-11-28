@@ -17,7 +17,7 @@ fn stats_with_children(files: &[&str], dirs: &[&str], depth: usize) -> DirStats 
     DirStats {
         files: files.iter().map(OsString::from).collect(),
         dirs: dirs.iter().map(OsString::from).collect(),
-        empty_dir_pruning: EmptyDirPruning::default(),
+        ignored_empty_dirs: 0,
         depth,
     }
 }
@@ -664,7 +664,7 @@ fn explain_path_qualified_pattern_reports_no_hits_elsewhere() {
 }
 
 #[test]
-fn explain_empty_and_all_entries_excluded_report_no_counts_and_no_hits() {
+fn explain_no_visible_files_reports_no_counts_and_no_hits() {
     let config = StructureConfig {
         max_files: Some(5),
         count_exclude: vec!["*.md".to_string()],
@@ -672,40 +672,31 @@ fn explain_empty_and_all_entries_excluded_report_no_counts_and_no_hits() {
     };
     let checker = StructureChecker::new(&config).unwrap();
 
-    let empty = checker.explain(&PathBuf::from("empty"), DirInventorySource::Empty);
-    assert_eq!(empty.inventory, DirInventory::Empty);
+    let empty = checker.explain(&PathBuf::from("empty"), DirInventorySource::NoVisibleFiles);
+    assert_eq!(empty.inventory, DirInventory::NoVisibleFiles);
     assert!(empty.count_exclude[0].hits.is_none());
-
-    let excluded = checker.explain(
-        &PathBuf::from("logs"),
-        DirInventorySource::AllEntriesExcluded,
-    );
-    assert_eq!(excluded.inventory, DirInventory::AllEntriesExcluded);
-    assert!(excluded.count_exclude[0].hits.is_none());
 }
 
 #[test]
-fn explain_configured_scan_propagates_empty_dir_pruning_state() {
+fn explain_configured_scan_propagates_ignored_empty_dirs_count() {
     let config = StructureConfig {
         max_dirs: Some(5),
         ..Default::default()
     };
     let checker = StructureChecker::new(&config).unwrap();
-    let enabled_stats = DirStats {
+    let stats = DirStats {
         files: vec!["lib.rs".into()],
         dirs: vec!["active".into()],
-        empty_dir_pruning: EmptyDirPruning::Enabled {
-            ignored_empty_dirs: 3,
-        },
+        ignored_empty_dirs: 3,
         depth: 1,
     };
 
-    let enabled_explanation = checker.explain(
+    let explanation = checker.explain(
         &PathBuf::from("src"),
-        DirInventorySource::ConfiguredScan(&enabled_stats),
+        DirInventorySource::ConfiguredScan(&stats),
     );
     assert_eq!(
-        enabled_explanation.inventory,
+        explanation.inventory,
         DirInventory::ConfiguredScan {
             counts: StructureCounts {
                 raw_file_count: 1,
@@ -713,32 +704,67 @@ fn explain_configured_scan_propagates_empty_dir_pruning_state() {
                 effective_file_count: 1,
                 effective_dir_count: 1,
             },
-            empty_dir_pruning: EmptyDirPruning::Enabled {
-                ignored_empty_dirs: 3,
-            },
+            ignored_empty_dirs: 3,
         }
     );
+}
 
-    let disabled_stats = DirStats {
-        empty_dir_pruning: EmptyDirPruning::Disabled,
-        ..enabled_stats
-    };
-    let disabled_explanation = checker.explain(
-        &PathBuf::from("src"),
-        DirInventorySource::ConfiguredScan(&disabled_stats),
-    );
-    assert_eq!(
-        disabled_explanation.inventory,
-        DirInventory::ConfiguredScan {
-            counts: StructureCounts {
-                raw_file_count: 1,
-                raw_dir_count: 1,
-                effective_file_count: 1,
-                effective_dir_count: 1,
-            },
-            empty_dir_pruning: EmptyDirPruning::Disabled,
-        }
-    );
+#[test]
+fn has_dir_or_depth_limits_ignores_unlimited_and_file_only_limits() {
+    let empty_cfg = StructureChecker::new(&StructureConfig::default()).unwrap();
+    assert!(!empty_cfg.has_dir_or_depth_limits());
+
+    let max_files_only = StructureChecker::new(&StructureConfig {
+        max_files: Some(10),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(!max_files_only.has_dir_or_depth_limits());
+
+    let unlimited_only = StructureChecker::new(&StructureConfig {
+        max_dirs: Some(UNLIMITED),
+        max_depth: Some(UNLIMITED),
+        rules: vec![StructureRule {
+            scope: "src/**".to_string(),
+            max_dirs: Some(UNLIMITED),
+            max_depth: Some(UNLIMITED),
+            max_files: Some(20),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(!unlimited_only.has_dir_or_depth_limits());
+
+    for cfg in [
+        StructureConfig {
+            max_dirs: Some(5),
+            ..Default::default()
+        },
+        StructureConfig {
+            max_depth: Some(3),
+            ..Default::default()
+        },
+        StructureConfig {
+            rules: vec![StructureRule {
+                scope: "src/**".to_string(),
+                max_dirs: Some(2),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        StructureConfig {
+            rules: vec![StructureRule {
+                scope: "src/**".to_string(),
+                max_depth: Some(4),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    ] {
+        let checker = StructureChecker::new(&cfg).unwrap();
+        assert!(checker.has_dir_or_depth_limits());
+    }
 }
 
 #[test]

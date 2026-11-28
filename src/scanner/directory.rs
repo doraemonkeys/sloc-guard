@@ -160,8 +160,6 @@ impl<F: FileFilter> DirectoryScanner<F> {
                 state.process_file(path, depth, &self.filter, path);
             } else if file_type.is_dir() {
                 state.process_directory(path, depth);
-            } else if file_type.is_symlink() {
-                state.process_symlink(path);
             }
         }
 
@@ -216,8 +214,6 @@ impl<F: FileFilter> DirectoryScanner<F> {
                 state.process_file(path, depth, &self.filter, path);
             } else if ft.is_dir() {
                 state.process_directory(path, depth);
-            } else if ft.is_symlink() {
-                state.process_symlink(path);
             }
         }
 

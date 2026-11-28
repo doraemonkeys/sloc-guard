@@ -67,7 +67,7 @@ fn check_structure_max_dirs_violation() {
 }
 
 #[test]
-fn check_structure_ignores_empty_and_effectively_empty_directories() {
+fn check_structure_ignores_empty_and_effectively_empty_directories_for_limits() {
     let fixture = TestFixture::new();
     fixture.create_config(
         r#"
@@ -84,16 +84,15 @@ max_lines = 100
 [structure]
 max_dirs = 1
 max_depth = 2
-deny_dirs = ["leftover", "logs"]
 "#,
     );
     fixture.create_file(".gitignore", "*.log\n");
     fixture.create_rust_file("src/main.rs", 5);
     fixture.create_rust_file("src/valid/mod.rs", 5);
-    // Physical empty & deeply nested empty dirs should not trigger max_dirs, max_depth, or deny_dirs
+    // Physical empty & deeply nested empty dirs should not trigger max_dirs or max_depth
     fixture.create_dir("src/leftover");
     fixture.create_dir("src/empty_chain/a/b/c");
-    // Directory containing only gitignored files is effectively empty and should also be ignored
+    // Directory containing only gitignored files has no visible files and is also omitted from limits
     fixture.create_file("src/logs/debug.log", "ignored\n");
 
     sloc_guard!()
@@ -101,6 +100,41 @@ deny_dirs = ["leftover", "logs"]
         .args(["check", "src", "--no-sloc-cache", "--quiet"])
         .assert()
         .success();
+}
+
+#[test]
+fn check_structure_still_rejects_empty_and_excluded_only_forbidden_directories() {
+    let fixture = TestFixture::new();
+    fixture.create_config(
+        r#"
+version = "2"
+
+[scanner]
+gitignore = true
+exclude = []
+
+[content]
+extensions = ["rs"]
+max_lines = 100
+
+[structure]
+max_dirs = 1
+deny_dirs = ["forbidden", "logs"]
+"#,
+    );
+    fixture.create_file(".gitignore", "*.log\n");
+    fixture.create_rust_file("src/valid/a.rs", 1);
+    fixture.create_dir("src/forbidden");
+    // `logs` itself is not gitignored (only `*.log` is), so deny_dirs still rejects it.
+    fixture.create_file("src/logs/debug.log", "ignored\n");
+
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args(["check", "src", "--no-sloc-cache"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("forbidden"))
+        .stdout(predicate::str::contains("logs"));
 }
 
 #[test]
@@ -135,43 +169,68 @@ count_exclude = [".gitkeep"]
 }
 
 #[test]
-fn check_structure_enforces_empty_directories_when_ignore_empty_dirs_is_false() {
+fn check_all_empty_dirs_passes_silently_for_max_dirs_and_max_depth() {
     let fixture = TestFixture::new();
-    fixture.create_config(
-        r#"
-version = "2"
+    fixture.create_dir("tmp/a");
+    fixture.create_dir("tmp/b");
+    fixture.create_dir("tmp/c/d/e");
 
-[scanner]
-gitignore = true
-exclude = []
-
-[content]
-extensions = ["rs"]
-max_lines = 100
-
-[structure]
-max_dirs = 1
-deny_dirs = ["forbidden", "logs"]
-ignore_empty_dirs = false
-"#,
-    );
-    fixture.create_file(".gitignore", "*.log\n");
-    fixture.create_rust_file("src/valid/a.rs", 1);
-    fixture.create_dir("src/forbidden");
-    // Directory whose entries are all gitignored remains omitted even with ignore_empty_dirs = false
-    fixture.create_file("src/logs/debug.log", "ignored\n");
-
+    // Empty directories do not count toward --max-dirs or --max-depth and stay silent without -v.
     sloc_guard!()
         .current_dir(fixture.path())
-        .args(["check", "src", "--no-sloc-cache"])
+        .args([
+            "check",
+            "tmp",
+            "--no-config",
+            "--no-sloc-cache",
+            "--max-dirs",
+            "2",
+            "--max-depth",
+            "1",
+        ])
         .assert()
-        .code(1)
-        .stdout(predicate::str::contains("forbidden"))
-        .stdout(predicate::str::contains("logs").not());
+        .success()
+        .stderr(predicate::str::contains("Ignored").not())
+        .stderr(predicate::str::contains("empty").not());
+
+    // Passing -v surfaces the omitted empty directories for directory limits.
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args([
+            "check",
+            "tmp",
+            "--no-config",
+            "--no-sloc-cache",
+            "--max-dirs",
+            "2",
+            "-v",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "Ignored 6 empty directories for directory limits.",
+        ));
+
+    // --quiet suppresses even verbose notices.
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args([
+            "check",
+            "tmp",
+            "--no-config",
+            "--no-sloc-cache",
+            "--max-dirs",
+            "2",
+            "-v",
+            "--quiet",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Ignored").not());
 }
 
 #[test]
-fn check_verbose_reports_ignored_empty_and_excluded_only_directories_on_stderr() {
+fn check_verbose_reports_ignored_empty_dirs_only_when_dir_or_depth_limits_are_finite() {
     let fixture = TestFixture::new();
     fixture.create_config(
         r#"
@@ -198,49 +257,10 @@ max_dirs = 5
         .args(["check", "src", "--no-sloc-cache", "-v"])
         .assert()
         .success()
-        .stderr(predicate::str::contains("Ignored 1 empty directory."))
-        .stderr(predicate::str::contains("--check-empty-dirs"))
-        .stderr(predicate::str::contains("ignore_empty_dirs = false"));
+        .stderr(predicate::str::contains(
+            "Ignored 1 empty directory for directory limits.",
+        ));
 
-    // Passing --check-empty-dirs overrides the config's default ignore_empty_dirs = true.
-    fixture.create_config(
-        r#"
-version = "2"
-
-[scanner]
-gitignore = true
-exclude = []
-
-[content]
-extensions = ["rs"]
-max_lines = 100
-
-[structure]
-max_dirs = 0
-"#,
-    );
-    sloc_guard!()
-        .current_dir(fixture.path())
-        .args(["check", "src", "--no-sloc-cache", "--check-empty-dirs"])
-        .assert()
-        .code(1);
-
-    fixture.create_config(
-        r#"
-version = "2"
-
-[scanner]
-gitignore = true
-exclude = []
-
-[content]
-extensions = ["rs"]
-max_lines = 100
-
-[structure]
-max_dirs = 5
-"#,
-    );
     fixture.create_dir("src/empty_two");
     fixture.create_file("src/logs/debug.log", "ignored\n");
 
@@ -250,110 +270,23 @@ max_dirs = 5
         .assert()
         .success()
         .stderr(predicate::str::contains(
-            "Ignored 2 empty directories and skipped 1 directory whose entries are all excluded.",
+            "Ignored 3 empty directories for directory limits.",
         ));
-}
 
-#[test]
-fn check_all_empty_dirs_emits_notice_without_verbose_in_text_mode() {
-    let fixture = TestFixture::new();
-    fixture.create_dir("tmp/a");
-    fixture.create_dir("tmp/b");
-    fixture.create_dir("tmp/c");
-
-    // Ad-hoc --no-config CLI structure check on a purely empty directory tree explains why nothing
-    // failed and suggests only the actionable --check-empty-dirs flag (not TOML config).
-    sloc_guard!()
-        .current_dir(fixture.path())
-        .args([
-            "check",
-            "tmp",
-            "--no-config",
-            "--no-sloc-cache",
-            "--max-dirs",
-            "2",
-        ])
-        .assert()
-        .success()
-        .stderr(predicate::str::contains(
-            "All 4 scanned directories are empty and were ignored; no structure checks were evaluated.",
-        ))
-        .stderr(predicate::str::contains("--check-empty-dirs"))
-        .stderr(predicate::str::contains("ignore_empty_dirs = false").not());
-
-    // Passing --check-empty-dirs under --no-config enforces --max-dirs on the empty directory tree.
-    sloc_guard!()
-        .current_dir(fixture.path())
-        .args([
-            "check",
-            "tmp",
-            "--no-config",
-            "--no-sloc-cache",
-            "--max-dirs",
-            "2",
-            "--check-empty-dirs",
-        ])
-        .assert()
-        .code(1)
-        .stderr(predicate::str::contains("empty and were ignored").not());
-
-    // --quiet and structured JSON output stay clean.
-    sloc_guard!()
-        .current_dir(fixture.path())
-        .args([
-            "check",
-            "tmp",
-            "--no-config",
-            "--no-sloc-cache",
-            "--max-dirs",
-            "2",
-            "--quiet",
-        ])
-        .assert()
-        .success()
-        .stderr(predicate::str::contains("empty and were ignored").not());
-
-    sloc_guard!()
-        .current_dir(fixture.path())
-        .args([
-            "check",
-            "tmp",
-            "--no-config",
-            "--no-sloc-cache",
-            "--max-dirs",
-            "2",
-            "--format",
-            "json",
-        ])
-        .assert()
-        .success()
-        .stderr(predicate::str::contains("empty and were ignored").not());
-}
-
-#[test]
-fn check_file_only_structure_policy_does_not_emit_empty_dir_notice() {
-    let fixture = TestFixture::new();
-    fixture.create_config(
-        r#"
-version = "2"
-
-[structure]
-deny_extensions = [".exe"]
-"#,
-    );
-    fixture.create_dir("empty_target");
-
-    // File-only structure policies cannot be affected by ignore_empty_dirs,
-    // so neither default nor verbose mode should suggest disabling it.
-    for extra in [&[][..], &["-v"][..]] {
-        let mut args = vec!["check", "empty_target", "--no-sloc-cache"];
-        args.extend_from_slice(extra);
+    // Configs without finite max_dirs/max_depth (e.g. file-only, max_files-only, unlimited,
+    // or deny_dirs-only) do not emit the ignored-empty-dirs notice even under -v.
+    for toml in [
+        "version = \"2\"\n[structure]\ndeny_extensions = [\".exe\"]\n",
+        "version = \"2\"\n[structure]\nmax_files = 10\n",
+        "version = \"2\"\n[structure]\nmax_dirs = -1\ndeny_extensions = [\".exe\"]\n",
+        "version = \"2\"\n[structure]\ndeny_dirs = [\"other\"]\n",
+    ] {
+        fixture.create_config(toml);
         sloc_guard!()
             .current_dir(fixture.path())
-            .args(&args)
+            .args(["check", "src", "--no-sloc-cache", "-v"])
             .assert()
             .success()
-            .stderr(predicate::str::contains("ignore_empty_dirs").not())
             .stderr(predicate::str::contains("empty").not());
     }
 }

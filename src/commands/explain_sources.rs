@@ -69,10 +69,6 @@ pub(crate) const KEY_FIELDS: &[(&str, &[&str])] = &[
     ("structure.max_dirs", &["structure", "max_dirs"]),
     ("structure.max_depth", &["structure", "max_depth"]),
     ("structure.warn_threshold", &["structure", "warn_threshold"]),
-    (
-        "structure.ignore_empty_dirs",
-        &["structure", "ignore_empty_dirs"],
-    ),
     // Scanner settings (ScannerConfig)
     ("scanner.gitignore", &["scanner", "gitignore"]),
     ("scanner.exclude", &["scanner", "exclude"]),

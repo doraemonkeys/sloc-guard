@@ -46,7 +46,7 @@ pub fn scan_or_filter_files(
             .is_some_and(crate::checker::StructureChecker::is_enabled);
 
     if !needs_structure_scan {
-        // Pure SLOC check: skip directory inventory, empty-dir probing, and logical rebasing.
+        // Pure SLOC check: skip directory inventory, empty-dir pruning, and logical rebasing.
         let scanned_files = ctx.scanner.scan_all(&paths_to_scan)?;
         let files = filter_by_git_diff(
             scanned_files,

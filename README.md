@@ -120,7 +120,6 @@ max_depth = 8                                # Max nesting depth
 warn_threshold = 0.8                         # Warn at 80% of limits
 warn_files_at = 25                           # Absolute threshold (takes precedence)
 warn_dirs_at = 8                             # Absolute threshold (takes precedence)
-ignore_empty_dirs = true                     # Ignore physically empty dirs (default: true)
 count_exclude = ["*.md", ".gitkeep"]         # Don't count these toward limits (path-qualified
                                              # globs like "web/**/*_test.go" also work)
 deny_extensions = [".exe", ".dll", ".bak"]   # Forbidden file types
@@ -213,9 +212,9 @@ Rules follow **last match wins**. Rule-level `count_exclude`:
 - Excluded entries are only exempt from counting — allowlist/deny/naming checks still apply.
 - No rule needed for simple cases: global `count_exclude` accepts path-qualified globs like `web/**/*_test.go`.
 
-Physically empty directories (and nested empty trees) are ignored by structure checks by default (`structure.ignore_empty_dirs = true`); add a `.gitkeep` file to keep an intentional empty directory, pass `--check-empty-dirs`, or set `ignore_empty_dirs = false` to check physically empty directories too. Directories whose entries are all excluded by `.gitignore`, `scanner.exclude`, or symlink handling are always omitted.
+Empty directories (including nested empty trees and directories whose entries are all excluded by `.gitignore`, `scanner.exclude`, or symlink handling) are not counted toward `max_dirs`/`max_depth` limits — add a `.gitkeep` file to keep an intentional empty directory counted. Directory `allow_dirs`/`deny_dirs` and directory `deny_patterns` policies still apply to all scanned directories.
 
-Run `sloc-guard explain <dir>` to see the winning rule, raw vs effective counts, ignored empty subdirectories, and which children each pattern excludes. Counts come from a scan under the configured excludes, gitignore, and `ignore_empty_dirs` setting — the same roster `check` counts — though check-time CLI flags such as `--exclude` are not visible to `explain`.
+Run `sloc-guard explain <dir>` to see the winning rule, raw vs effective counts, ignored empty subdirectories, and which children each pattern excludes. Counts come from a scan under the configured excludes and gitignore — the same roster `check` counts — though check-time CLI flags such as `--exclude` are not visible to `explain`.
 
 ### Git Integration
 

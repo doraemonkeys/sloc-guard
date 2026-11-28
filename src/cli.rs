@@ -275,10 +275,6 @@ pub struct CheckArgs {
     #[arg(long, value_name = "DEPTH")]
     pub max_depth: Option<i64>,
 
-    /// Check physically empty directories during structure checks (disables `ignore_empty_dirs`)
-    #[arg(long)]
-    pub check_empty_dirs: bool,
-
     /// Write statistics report to JSON file (avoids separate stats run in CI)
     #[arg(long, value_name = "PATH")]
     pub report_json: Option<PathBuf>,

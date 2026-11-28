@@ -238,15 +238,12 @@ fn multiple_directory_only_deny_patterns() {
 
     let node_modules = src_dir.join("node_modules");
     std::fs::create_dir(&node_modules).unwrap();
-    std::fs::write(node_modules.join("pkg.js"), "").unwrap();
 
     let mocks = src_dir.join("mocks");
     std::fs::create_dir(&mocks).unwrap();
-    std::fs::write(mocks.join("mock.rs"), "").unwrap();
 
     let valid_dir = src_dir.join("utils");
     std::fs::create_dir(&valid_dir).unwrap();
-    std::fs::write(valid_dir.join("helper.rs"), "").unwrap();
 
     let config = StructureScanConfig::new(TestConfigParams {
         global_deny_patterns: vec!["**/node_modules/".to_string(), "**/mocks/".to_string()],
