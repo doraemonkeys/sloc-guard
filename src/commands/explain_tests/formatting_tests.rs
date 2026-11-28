@@ -513,7 +513,7 @@ fn format_structure_text_labels_no_visible_files_directory() {
             depth: 2,
         },
     );
-    let empty_tree = ScannedDirTree::try_from(&empty_raw).unwrap();
+    let empty_tree = ScannedDirTree::try_from(empty_raw).unwrap();
 
     let explanation = files_only_checker.explain(
         &PathBuf::from("src/api"),
@@ -620,7 +620,7 @@ fn format_structure_text_and_json_surface_omitted_no_file_child_dirs() {
         },
     );
     one_omitted_raw.insert(PathBuf::from("src/empty_one"), DirStats::default());
-    let one_omitted = ScannedDirTree::try_from(&one_omitted_raw).unwrap();
+    let one_omitted = ScannedDirTree::try_from(one_omitted_raw.clone()).unwrap();
 
     let out_one = format_structure_explanation(
         &checker.explain(

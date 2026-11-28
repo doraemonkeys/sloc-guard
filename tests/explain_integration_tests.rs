@@ -748,3 +748,88 @@ fn explain_no_config_uses_defaults() {
         .success()
         .stdout(predicate::str::contains("max_lines"));
 }
+
+#[test]
+fn explain_directory_with_subdirectory_config_and_parent_target_succeeds() {
+    let fixture = TestFixture::new();
+    fixture.create_file(
+        "configs/sloc-guard.toml",
+        r#"
+version = "2"
+
+[scanner]
+gitignore = false
+exclude = []
+
+[structure]
+max_dirs = 5
+count_exclude = ["configs"]
+"#,
+    );
+    fixture.create_rust_file("src/main.rs", 5);
+    std::fs::create_dir(fixture.path().join("empty_dir")).unwrap();
+
+    let output = sloc_guard!()
+        .current_dir(fixture.path())
+        .args([
+            "explain",
+            ".",
+            "-c",
+            "configs/sloc-guard.toml",
+            "--format",
+            "json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let parsed: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(parsed["inventory"]["basis"], "configured_scan");
+    assert_eq!(parsed["inventory"]["counts"]["raw_dir_count"], 3);
+    assert_eq!(parsed["inventory"]["counts"]["effective_dir_count"], 1);
+    assert_eq!(
+        parsed["inventory"]["omitted_no_file_dirs"],
+        serde_json::json!(["empty_dir"])
+    );
+    assert_eq!(
+        parsed["count_exclude"][0]["hits"]["dirs"],
+        serde_json::json!(["configs"])
+    );
+
+    // Also verify `sloc-guard explain ..` from a repo root with `.sloc-guard.toml`.
+    let workspace = TestFixture::new();
+    workspace.create_file(
+        "myrepo/.sloc-guard.toml",
+        r#"
+version = "2"
+
+[scanner]
+gitignore = false
+exclude = []
+
+[structure]
+max_dirs = 5
+"#,
+    );
+    workspace.create_rust_file("myrepo/src/lib.rs", 5);
+    workspace.create_rust_file("other/mod.rs", 5);
+
+    let parent_output = sloc_guard!()
+        .current_dir(workspace.path().join("myrepo"))
+        .args(["explain", "..", "--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let parent_parsed: serde_json::Value = serde_json::from_slice(&parent_output).unwrap();
+    assert_eq!(parent_parsed["inventory"]["basis"], "configured_scan");
+    assert_eq!(parent_parsed["inventory"]["counts"]["raw_dir_count"], 2);
+    assert_eq!(
+        parent_parsed["inventory"]["counts"]["effective_dir_count"],
+        2
+    );
+}

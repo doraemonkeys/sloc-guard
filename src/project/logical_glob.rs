@@ -1,5 +1,6 @@
 //! Logical-path normalization and glob matching.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use globset::{Glob, GlobMatcher, GlobSet};
@@ -149,17 +150,48 @@ pub fn matching_logical_path_globs(
     path: &Path,
 ) -> Vec<usize> {
     let normalized = normalize_for_matching(path);
+    matching_normalized_path_globs(
+        matcher,
+        original_patterns,
+        &normalized,
+        normalized.file_name(),
+    )
+}
+
+/// Like [`matching_logical_path_globs`], but uses an explicit directory/file `basename` for
+/// unqualified patterns.
+///
+/// Needed when a child's logical path folded into `.` or `..` (e.g. `../configs` → `.`) so
+/// `normalized.file_name()` is `None`, yet unqualified patterns like `"configs"` must still match
+/// the child's actual name while path-qualified patterns match only the logical path.
+#[must_use]
+pub fn matching_logical_path_globs_with_basename(
+    matcher: &GlobSet,
+    original_patterns: &[String],
+    path: &Path,
+    basename: &OsStr,
+) -> Vec<usize> {
+    let normalized = normalize_for_matching(path);
+    matching_normalized_path_globs(matcher, original_patterns, &normalized, Some(basename))
+}
+
+fn matching_normalized_path_globs(
+    matcher: &GlobSet,
+    original_patterns: &[String],
+    normalized: &Path,
+    basename: Option<&OsStr>,
+) -> Vec<usize> {
     // Missing metadata can occur when older library callers manually populate a public GlobSet.
     // Treat such entries as legacy unqualified patterns instead of silently disabling them.
     let mut match_flags = vec![false; matcher.len()];
 
-    for index in matcher.matches(&normalized) {
+    for index in matcher.matches(normalized) {
         if let Some(value) = match_flags.get_mut(index) {
             *value = true;
         }
     }
 
-    if let Some(file_name) = normalized.file_name() {
+    if let Some(file_name) = basename {
         for index in matcher.matches(file_name) {
             if !original_patterns
                 .get(index)

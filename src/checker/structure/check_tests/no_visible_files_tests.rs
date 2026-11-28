@@ -389,7 +389,7 @@ fn scanned_dir_tree_rejects_dangling_child_directory_deterministically() {
     let mut incomplete = HashMap::new();
     incomplete.insert(PathBuf::from("src"), raw_dir(&[], &["zeta", "alpha"], 1));
 
-    let err = ScannedDirTree::try_from(&incomplete).unwrap_err();
+    let err = ScannedDirTree::try_from(incomplete).unwrap_err();
     assert_eq!(
         err,
         InvalidDirTreeError::MissingChildDirectory {
@@ -432,7 +432,7 @@ fn scanned_dir_tree_resolves_normalized_key_collisions_deterministically() {
     let mut tied = HashMap::new();
     tied.insert(PathBuf::from("src"), raw_dir(&["b.rs"], &[], 1));
     tied.insert(PathBuf::from("./src"), raw_dir(&["a.rs"], &[], 1));
-    let tied_tree = ScannedDirTree::try_from(&tied).unwrap();
+    let tied_tree = ScannedDirTree::try_from(tied).unwrap();
     assert_eq!(
         tied_tree.raw_stats(Path::new("src")).unwrap().files,
         vec![OsString::from("a.rs")]
@@ -444,4 +444,185 @@ fn scanned_dir_tree_resolves_normalized_key_collisions_deterministically() {
     assert!(!empty.contains(Path::new("src")));
     assert!(!empty.is_populated(Path::new("src")));
     assert!(empty.raw_stats(Path::new("src")).is_none());
+}
+
+#[test]
+fn rebase_logical_paths_preserves_topology_across_multi_level_folding() {
+    use crate::project::ProjectPaths;
+
+    // Simulates `sloc-guard check -c a/b/sloc-guard.toml .` where physical scan root `/repo`
+    // strictly contains config_root `/repo/a/b`, folding `a` -> `..` and `a/b` -> `.`.
+    let mut raw = HashMap::new();
+    raw.insert(PathBuf::from("."), raw_dir(&[], &["a", "empty_dir"], 0));
+    raw.insert(PathBuf::from("./a"), raw_dir(&[], &["b"], 1));
+    raw.insert(
+        PathBuf::from("./a/b"),
+        raw_dir(&["sloc-guard.toml"], &[], 2),
+    );
+    raw.insert(PathBuf::from("./empty_dir"), raw_dir(&[], &[], 1));
+
+    let mut tree = ScannedDirTree::try_from(raw).unwrap();
+    let project_paths =
+        ProjectPaths::rooted_with_cwd(PathBuf::from("/repo/a/b"), PathBuf::from("/repo"));
+    tree.rebase_logical_paths(&project_paths);
+
+    // Populated status must propagate upward through folded `.` -> `..` -> `../..`.
+    assert!(tree.is_populated(Path::new(".")));
+    assert!(tree.is_populated(Path::new("..")));
+    assert!(tree.is_populated(Path::new("../..")));
+    assert!(!tree.is_populated(Path::new("../../empty_dir")));
+    assert_eq!(tree.active_dir_count(), 3);
+
+    let checker = StructureChecker::new(&config_with_dir_limit(1)).unwrap();
+    let report = checker.check_with_report(&tree);
+    assert!(report.violations.is_empty());
+    assert_eq!(report.active_dir_count, 3);
+    // `../../empty_dir` retains its validated parent (`../..`), which has max_dirs = 1.
+    assert_eq!(report.omitted_no_file_dir_count, 1);
+
+    let root_exp = checker.explain(
+        Path::new("../.."),
+        DirInventorySource::ConfiguredScan(&tree),
+    );
+    assert_eq!(
+        root_exp.inventory,
+        DirInventory::ConfiguredScan {
+            counts: StructureCounts {
+                raw_file_count: 0,
+                raw_dir_count: 2,
+                effective_file_count: 0,
+                effective_dir_count: 1,
+            },
+            omitted_no_file_dirs: vec!["empty_dir".to_string()],
+        }
+    );
+
+    // Folded child `b` (now `.`) stays populated under `..` rather than being misclassified as omitted.
+    let mid_exp = checker.explain(Path::new(".."), DirInventorySource::ConfiguredScan(&tree));
+    assert_eq!(
+        mid_exp.inventory,
+        DirInventory::ConfiguredScan {
+            counts: StructureCounts {
+                raw_file_count: 0,
+                raw_dir_count: 1,
+                effective_file_count: 0,
+                effective_dir_count: 1,
+            },
+            omitted_no_file_dirs: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn folded_child_dir_supports_basename_and_path_qualified_count_exclude() {
+    use crate::project::ProjectPaths;
+
+    let mut raw = HashMap::new();
+    raw.insert(PathBuf::from("."), raw_dir(&[], &["configs", "src"], 0));
+    raw.insert(
+        PathBuf::from("./configs"),
+        raw_dir(&["sloc-guard.toml"], &[], 1),
+    );
+    raw.insert(PathBuf::from("./src"), raw_dir(&["main.rs"], &[], 1));
+
+    let mut tree = ScannedDirTree::try_from(raw).unwrap();
+    let project_paths =
+        ProjectPaths::rooted_with_cwd(PathBuf::from("/repo/configs"), PathBuf::from("/repo"));
+    tree.rebase_logical_paths(&project_paths);
+
+    // 1. Unqualified basename pattern matches the folded child's real directory name.
+    let by_basename = StructureChecker::new(&StructureConfig {
+        max_dirs: Some(1),
+        count_exclude: vec!["configs".to_string()],
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(by_basename.check(&tree).is_empty());
+    let exp = by_basename.explain(Path::new(".."), DirInventorySource::ConfiguredScan(&tree));
+    assert_eq!(
+        exp.count_exclude[0].hits.as_ref().unwrap().dirs,
+        vec!["configs".to_string()]
+    );
+
+    // 2. Path-qualified `./configs` targets `<config_root>/configs`, NOT `<config_root>` itself.
+    let by_qualified = StructureChecker::new(&StructureConfig {
+        max_dirs: Some(1),
+        count_exclude: vec!["./configs".to_string()],
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(by_qualified.check(&tree).len(), 1);
+
+    // 3. Exact logical path `.` matches the folded config root directory.
+    let by_dot = StructureChecker::new(&StructureConfig {
+        max_dirs: Some(1),
+        count_exclude: vec![".".to_string()],
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(by_dot.check(&tree).is_empty());
+}
+
+#[test]
+fn rebase_logical_paths_compacts_overlapping_physical_paths_and_handles_noops() {
+    use crate::project::ProjectPaths;
+
+    // Overlapping physical paths (`src` vs `sub/../src`) only collide after logical rebasing.
+    let mut raw = HashMap::new();
+    raw.insert(PathBuf::from("."), raw_dir(&[], &["src"], 0));
+    raw.insert(PathBuf::from("src"), raw_dir(&[], &["inner"], 1));
+    raw.insert(PathBuf::from("src/inner"), raw_dir(&[], &[], 2));
+    raw.insert(PathBuf::from("sub/../src"), raw_dir(&[], &["inner"], 1));
+    raw.insert(
+        PathBuf::from("sub/../src/inner"),
+        raw_dir(&["lib.rs"], &[], 2),
+    );
+
+    let mut tree = ScannedDirTree::try_from(raw).unwrap();
+    let before = tree.clone();
+
+    // Unrooted rebase is a no-op.
+    tree.rebase_logical_paths(&ProjectPaths::unrooted());
+    assert_eq!(tree, before);
+
+    // Empty rooted rebase is a no-op.
+    let mut empty = ScannedDirTree::empty();
+    let rooted = ProjectPaths::rooted_with_cwd(PathBuf::from("/repo"), PathBuf::from("/repo"));
+    empty.rebase_logical_paths(&rooted);
+    assert!(empty.is_empty());
+
+    // Rooted rebase compacts colliding physical paths deterministically and propagates populated upward.
+    tree.rebase_logical_paths(&rooted);
+    assert_eq!(tree.len(), 3); // ".", "src", "src/inner"
+    assert!(tree.is_populated(Path::new(".")));
+    assert!(tree.is_populated(Path::new("src")));
+    assert!(tree.is_populated(Path::new("src/inner")));
+    assert_eq!(tree.active_dir_count(), 3);
+    assert_eq!(
+        tree.raw_stats(Path::new("src/inner")).unwrap().files,
+        vec![OsString::from("lib.rs")]
+    );
+}
+
+#[test]
+fn scanned_dir_tree_equality_is_order_independent_and_compares_topology() {
+    let mut first = HashMap::new();
+    first.insert(PathBuf::from("."), raw_dir(&[], &["src"], 0));
+    first.insert(PathBuf::from("src"), raw_dir(&["lib.rs"], &[], 1));
+    let tree_a = ScannedDirTree::try_from(first).unwrap();
+
+    let mut second = HashMap::new();
+    second.insert(PathBuf::from("src"), raw_dir(&["lib.rs"], &[], 1));
+    second.insert(PathBuf::from("."), raw_dir(&[], &["src"], 0));
+    let tree_b = ScannedDirTree::try_from(second).unwrap();
+    assert_eq!(tree_a, tree_b);
+
+    // Different node count -> unequal.
+    assert_ne!(tree_a, ScannedDirTree::empty());
+
+    // Same node count & active count, different key -> unequal.
+    let mut other_key = HashMap::new();
+    other_key.insert(PathBuf::from("."), raw_dir(&[], &["app"], 0));
+    other_key.insert(PathBuf::from("app"), raw_dir(&["lib.rs"], &[], 1));
+    assert_ne!(tree_a, ScannedDirTree::try_from(other_key).unwrap());
 }

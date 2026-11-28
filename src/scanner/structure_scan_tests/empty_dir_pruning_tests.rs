@@ -51,7 +51,7 @@ fn scanner_records_empty_and_filter_emptied_dirs_in_raw_inventory_and_checker_om
 
     // Checker omits all no-visible-file subtrees from max_dirs and max_depth.
     let checker = checker_with_dir_and_depth_limits(1, 2);
-    let dir_tree = result.to_dir_tree().unwrap();
+    let dir_tree = result.into_dir_tree().unwrap();
     let report = checker.check_with_report(&dir_tree);
     assert!(report.violations.is_empty());
     assert_eq!(report.active_dir_count, 3); // root, src, src/good
@@ -90,7 +90,7 @@ fn directory_with_only_non_code_or_gitkeep_file_is_preserved_for_limits() {
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
     let checker = checker_with_dir_and_depth_limits(1, 5);
-    let dir_tree = result.to_dir_tree().unwrap();
+    let dir_tree = result.into_dir_tree().unwrap();
     let report = checker.check_with_report(&dir_tree);
     assert_eq!(report.active_dir_count, 3);
     assert_eq!(report.omitted_no_file_dir_count, 0);
@@ -125,7 +125,7 @@ fn directory_with_only_scanner_excluded_files_is_omitted_both_walkers() {
             .scan_with_structure(temp_dir.path(), Some(&config))
             .unwrap();
 
-        let dir_tree = result.to_dir_tree().unwrap();
+        let dir_tree = result.into_dir_tree().unwrap();
         let report = checker.check_with_report(&dir_tree);
         assert!(report.violations.is_empty());
         assert_eq!(report.active_dir_count, 2); // root + src
@@ -164,7 +164,7 @@ fn directory_with_only_pruned_excluded_subdir_has_no_visible_files() {
         .unwrap();
 
     let checker = checker_with_dir_and_depth_limits(1, 5);
-    let dir_tree = result.to_dir_tree().unwrap();
+    let dir_tree = result.into_dir_tree().unwrap();
     let report = checker.check_with_report(&dir_tree);
     assert!(report.violations.is_empty());
     assert_eq!(report.omitted_no_file_dir_count, 1);
@@ -301,7 +301,7 @@ fn symlink_only_directory_is_recorded_empty_and_omitted_by_checker() {
         let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
         assert!(result.dir_stats[&links].files.is_empty());
-        let dir_tree = result.to_dir_tree().unwrap();
+        let dir_tree = result.into_dir_tree().unwrap();
         let report = checker.check_with_report(&dir_tree);
         assert!(report.violations.is_empty());
         assert_eq!(report.omitted_no_file_dir_count, 1);
@@ -330,7 +330,7 @@ fn completely_empty_scan_root_produces_zero_active_dirs_in_checker() {
     assert_eq!(result.dir_stats.len(), 3);
 
     let checker = checker_with_dir_and_depth_limits(1, 1);
-    let dir_tree = result.to_dir_tree().unwrap();
+    let dir_tree = result.into_dir_tree().unwrap();
     let report = checker.check_with_report(&dir_tree);
     assert!(report.violations.is_empty());
     assert_eq!(report.active_dir_count, 0);

@@ -70,7 +70,7 @@ ViolationCategory::Content | Structure { violation_type, triggering_rule }
 // Structure checking (scan records raw child inventory per directory; StructureChecker
 // omits subtrees with no visible files and derives effective counts via global ∪ winning-rule count_exclude)
 DirStats { files, dirs, depth }
-ScannedDirTree   // validated child-closed directory tree with precomputed populated set; built via ScanResult::to_dir_tree()
+ScannedDirTree   // validated child-closed directory tree with explicit topology & precomputed populated set; built via ScanResult::into_dir_tree() or into_rebased_dir_tree()
 StructureCheckReport { violations, active_dir_count, omitted_no_file_dir_count }
 ViolationType::FileCount | DirCount | MaxDepth | DisallowedFile | DisallowedDirectory | DeniedFile { pattern_or_extension } | DeniedDirectory { pattern } | NamingConvention { expected_pattern } | MissingSibling { expected_sibling_pattern } | GroupIncomplete { group_patterns, missing_patterns }
 StructureViolation { path, violation_type, actual, limit, is_warning, override_reason, triggering_rule_pattern }
@@ -137,6 +137,7 @@ FileReader trait { read(), metadata() }
 RealFileReader
 FileScanner trait { scan(), scan_all(), scan_with_structure(), scan_all_with_structure() }
 ScanResult { files, dir_stats: HashMap<PathBuf, DirStats>, allowlist_violations }
+RebasedStructureScan { files, dir_tree: ScannedDirTree, allowlist_violations }
 StructureScanConfig { scanner_exclude, scanner_exclude_dir_names (legacy name; complete terminal-`/**` directory-prefix globs), allowlist_rules, global_allow_*, global_deny_* }
 AllowlistRule { scope, allow_extensions, allow_patterns, allow_files, allow_dirs, deny_extensions, deny_patterns, deny_files, deny_dirs, naming_pattern_str }
 CompositeScanner
@@ -181,7 +182,7 @@ CLI args → load_config() → [if --extends-policy=offline] use cache only, err
 → [if --baseline] load_baseline() | [if --diff] filter changed files
 → get_skip_settings_for_path() → per-file skip_comments/skip_blank
 → process_file_with_cache(ctx.file_reader) → ThresholdChecker::check() → CheckResult (parallel)
-→ [if !--files] scan_result.to_dir_tree() → StructureChecker::check_with_report(&dir_tree) → StructureCheckReport (omits no-visible-file subtrees, applies count_exclude, no extra traversal)
+→ [if !--files] scan_result.into_rebased_structure() → StructureChecker::check_with_report(&dir_tree) → StructureCheckReport (omits no-visible-file subtrees, applies count_exclude, no extra traversal)
 → merge allowlist_violations from ScanResult
 → [if baseline] mark Grandfathered | [if --update-baseline] save violations to baseline
 → [if --suggest] generate_split_suggestions()

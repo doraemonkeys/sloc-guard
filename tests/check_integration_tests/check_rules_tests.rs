@@ -350,7 +350,7 @@ max_dirs = 5
 #[test]
 fn check_count_exclude_path_qualified_pattern_applies_through_real_scan() {
     // Drives a path-qualified count_exclude pattern through the production
-    // scan -> rebase_logical_paths -> check pipeline: the pattern must exempt
+    // scan -> into_rebased_structure -> check pipeline: the pattern must exempt
     // src/x.gen from the quota while an identical file outside the anchored
     // path keeps counting (no basename fallback for qualified patterns).
     let fixture = TestFixture::new();
@@ -393,7 +393,7 @@ count_exclude = ["src/*.gen"]
 fn check_count_exclude_root_anchor_survives_nested_invocation() {
     // Root-anchored count_exclude patterns match configuration-root-relative
     // keys. Running check from a subdirectory forces the scan's physical
-    // paths through rebase_logical_paths: a rebase regression would leave
+    // paths through into_rebased_structure: a rebase regression would leave
     // "../"-style keys, silently disable "./a.gen", and fail this check.
     let fixture = TestFixture::new();
     fixture.create_config(

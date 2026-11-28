@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::checker::CheckResult;
 use crate::cli::{CheckArgs, Cli};
 use crate::commands::context::{CheckContext, FileProcessError, resolve_scan_paths};
-use crate::scanner::ScanResult;
+use crate::scanner::RebasedStructureScan;
 
 use super::check_git_diff::filter_by_git_diff;
 use super::check_processing::CheckFileResult;
@@ -11,8 +11,8 @@ use super::check_processing::CheckFileResult;
 /// Scan directories or filter provided files based on mode.
 ///
 /// Returns:
-/// - List of files to process
-/// - Optional scan result with directory stats (`None` in `--files` mode or pure SLOC checks)
+/// - List of physical files to process
+/// - Optional validated, rebased structure scan (`None` in `--files` mode or pure SLOC checks)
 /// - Whether to skip structure checks (`true` in `--files` mode or pure SLOC checks)
 pub fn scan_or_filter_files(
     args: &CheckArgs,
@@ -20,7 +20,7 @@ pub fn scan_or_filter_files(
     paths: &[PathBuf],
     ctx: &CheckContext,
     project_root: &Path,
-) -> crate::Result<(Vec<PathBuf>, Option<ScanResult>, bool)> {
+) -> crate::Result<(Vec<PathBuf>, Option<RebasedStructureScan>, bool)> {
     if !args.files.is_empty() {
         // Pure incremental mode: process only listed files, skip structure checks
         // Warn about non-existent files before filtering them out
@@ -58,7 +58,7 @@ pub fn scan_or_filter_files(
     }
 
     // 2. Scan directories using unified traversal (collects files + dir stats in one pass)
-    let mut scan_result = ctx
+    let scan_result = ctx
         .scanner
         .scan_all_with_structure(&paths_to_scan, ctx.structure_scan_config.as_ref())?;
 
@@ -69,10 +69,10 @@ pub fn scan_or_filter_files(
         args.staged,
         project_root,
     )?;
-    // Keep `files` physical for IO/git, while structure checks and output consume stable
-    // configuration-root-relative identities.
-    scan_result.rebase_logical_paths(ctx.project_paths());
-    Ok((files, Some(scan_result), false))
+    // Keep `files` physical for IO/git, while validating tree topology in physical space
+    // before projecting structure checks and output into stable configuration-root-relative paths.
+    let structure_scan = scan_result.into_rebased_structure(ctx.project_paths())?;
+    Ok((files, Some(structure_scan), false))
 }
 
 /// Partition file processing results into successes, stats, and errors.

@@ -184,11 +184,10 @@ fn scan_dir_inventory(
     } else {
         ctx.project_paths().physical(Path::new("."))
     };
-    let mut scan_result = ctx
+    let scan_result = ctx
         .scanner
         .scan_all_with_structure(&[scan_root], ctx.structure_scan_config.as_ref())?;
-    scan_result.rebase_logical_paths(ctx.project_paths());
-    Ok(scan_result.to_dir_tree()?)
+    Ok(scan_result.into_rebased_dir_tree(ctx.project_paths())?)
 }
 
 fn format_content_explanation(

@@ -255,7 +255,7 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
     let project_root = opts.project_root;
 
     // Scan or filter files based on mode
-    let (all_files, scan_result, skip_structure_checks) =
+    let (all_files, structure_scan, skip_structure_checks) =
         scan_or_filter_files(args, cli, paths, ctx, project_root)?;
 
     // Determine fail_fast mode from CLI or config
@@ -317,10 +317,10 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
     //
     // They must be reported even when no directory count limits are configured.
     if !skip_structure_checks
-        && let Some(ref scan_result) = scan_result
-        && !scan_result.allowlist_violations.is_empty()
+        && let Some(ref structure_scan) = structure_scan
+        && !structure_scan.allowlist_violations.is_empty()
     {
-        let allowlist_results: Vec<_> = scan_result
+        let allowlist_results: Vec<_> = structure_scan
             .allowlist_violations
             .iter()
             .map(structure_violation_to_check_result)
@@ -328,15 +328,14 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
         results.extend(allowlist_results);
     }
 
-    // 5. Run structure checks if enabled (using pre-collected raw dir inventory from unified scan)
+    // 5. Run structure checks if enabled (using pre-validated, rebased dir tree from unified scan)
     // Skip in pure incremental mode (--files) since no directory scan was performed
     if !skip_structure_checks
-        && let Some(ref scan_result) = scan_result
+        && let Some(ref structure_scan) = structure_scan
         && let Some(ref structure_checker) = ctx.structure_checker
         && structure_checker.is_enabled()
     {
-        let dir_tree = scan_result.to_dir_tree()?;
-        let report = structure_checker.check_with_report(&dir_tree);
+        let report = structure_checker.check_with_report(&structure_scan.dir_tree);
         let structure_results: Vec<_> = report
             .violations
             .iter()
@@ -345,7 +344,7 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
         results.extend(structure_results);
 
         // Check for missing sibling files (co-location enforcement)
-        let sibling_violations = structure_checker.check_siblings(&scan_result.files);
+        let sibling_violations = structure_checker.check_siblings(&structure_scan.files);
         let sibling_results: Vec<_> = sibling_violations
             .iter()
             .map(structure_violation_to_check_result)
