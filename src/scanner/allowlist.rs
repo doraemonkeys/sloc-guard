@@ -164,8 +164,7 @@ impl AllowlistRule {
 
         let file_name = file_path
             .file_name()
-            .map(|n| n.to_string_lossy())
-            .unwrap_or_default();
+            .map_or_default(|n| n.to_string_lossy());
 
         regex.is_match(&file_name)
     }

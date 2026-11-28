@@ -28,7 +28,12 @@ pub(crate) use check_processing::{
     process_file_for_check_with_logical_path,
 };
 #[cfg(test)]
-pub(crate) use runner::{CheckOptions, run_check_impl, run_check_with_context};
+pub(crate) use check_scan::scan_or_filter_files;
+#[cfg(test)]
+pub(crate) use runner::{
+    CheckOptions, OmittedDirsNotice, run_check_impl, run_check_with_context,
+    select_omitted_dirs_notice,
+};
 
 #[cfg(test)]
 mod check_baseline_tests;

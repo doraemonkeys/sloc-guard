@@ -285,7 +285,7 @@ fn dot_prefixed_scope_applies_to_limits_and_siblings() {
     let mut stats = std::collections::HashMap::new();
     stats.insert(PathBuf::from("src/lib"), dir_stats(1, 0, 2));
 
-    let limit_violations = checker.check(&stats);
+    let limit_violations = checker.check(&dir_tree(stats));
     let sibling_violations = checker.check_siblings(&[PathBuf::from("src/lib/foo.ts")]);
 
     assert_eq!(limit_violations.len(), 1);

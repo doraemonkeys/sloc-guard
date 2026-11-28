@@ -6,10 +6,12 @@
 
 mod logical_glob;
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 pub(crate) use logical_glob::{
-    ScopeMatcher, compile_logical_path_glob, matching_logical_path_globs, normalize_for_matching,
+    ScopeMatcher, compile_logical_path_glob, matching_logical_path_globs,
+    matching_logical_path_globs_with_basename, normalize_for_matching,
     normalize_pattern_for_matching,
 };
 
@@ -99,20 +101,8 @@ impl ProjectPaths {
     /// The configuration root itself is represented as `.`.
     #[must_use]
     pub fn logical(&self, path: &Path) -> PathBuf {
-        let (Some(config_root), Some(invocation_cwd)) = (&self.config_root, &self.invocation_cwd)
-        else {
-            return path.to_path_buf();
-        };
-
-        let config_root = LexicalPath::parse(config_root);
-        let invocation_cwd = LexicalPath::parse(invocation_cwd);
-        let physical = invocation_cwd.resolve(&LexicalPath::parse(path));
-        let logical = physical.relative_to(&config_root).to_path_buf();
-        if logical.as_os_str().is_empty() {
-            PathBuf::from(".")
-        } else {
-            logical
-        }
+        self.resolve_relative(path)
+            .map_or_else(|| path.to_path_buf(), |rel| Self::format_logical(&rel))
     }
 
     /// Map a configuration-root-relative logical path back to a physical path.
@@ -135,7 +125,45 @@ impl ProjectPaths {
     /// components contribute to the depth just like ordinary logical components.
     #[must_use]
     pub fn logical_depth(&self, path: &Path) -> usize {
-        LexicalPath::parse(self.logical(path)).components.len()
+        self.resolve_relative(path).map_or_else(
+            || LexicalPath::parse(path).components.len(),
+            |rel| rel.components.len(),
+        )
+    }
+
+    /// Map a physical path to both its logical path and logical depth in a single lexical pass.
+    #[must_use]
+    pub(crate) fn logical_with_depth(&self, path: &Path) -> (PathBuf, usize) {
+        self.resolve_relative(path).map_or_else(
+            || {
+                (
+                    path.to_path_buf(),
+                    LexicalPath::parse(path).components.len(),
+                )
+            },
+            |rel| (Self::format_logical(&rel), rel.components.len()),
+        )
+    }
+
+    fn resolve_relative(&self, path: &Path) -> Option<LexicalPath> {
+        let (Some(config_root), Some(invocation_cwd)) = (&self.config_root, &self.invocation_cwd)
+        else {
+            return None;
+        };
+
+        let config_root = LexicalPath::parse(config_root);
+        let invocation_cwd = LexicalPath::parse(invocation_cwd);
+        let physical = invocation_cwd.resolve(&LexicalPath::parse(path));
+        Some(physical.relative_to(&config_root))
+    }
+
+    fn format_logical(relative: &LexicalPath) -> PathBuf {
+        let logical = relative.to_path_buf();
+        if logical.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            logical
+        }
     }
 }
 
@@ -166,9 +194,16 @@ impl LexicalPath {
         let path = path.as_ref();
         let raw = path.to_string_lossy();
         let windows_rooted = raw.starts_with('\\') && !raw.starts_with("\\\\");
-        let normalized = normalize_for_matching(path);
-        let normalized = normalized.to_string_lossy();
-        let value = normalized.as_ref();
+        // Only normalize separators before anchor classification. Stripping leading `./`
+        // beforehand would let relative paths like `.//src`, `.///server/share`, or `./C:/foo`
+        // masquerade as rooted Unix, UNC, or Windows drive paths; `from_parts` removes all
+        // lexical `.` segments and empty segments uniformly afterwards.
+        let slash_normalized: Cow<'_, str> = if raw.contains('\\') {
+            Cow::Owned(raw.replace('\\', "/"))
+        } else {
+            raw
+        };
+        let value = slash_normalized.as_ref();
 
         if let Some(unc) = value.strip_prefix("//") {
             let mut parts = unc.split('/').filter(|part| !part.is_empty());
@@ -402,6 +437,14 @@ mod tests {
         );
         assert_eq!(paths.logical_depth(Path::new("/repo/project")), 0);
         assert_eq!(paths.logical_depth(Path::new("/repo/project/src/api")), 2);
+        assert_eq!(
+            paths.logical_with_depth(Path::new("/repo/project")),
+            (PathBuf::from("."), 0)
+        );
+        assert_eq!(
+            paths.logical_with_depth(Path::new("/repo/project/src/api")),
+            (PathBuf::from("src/api"), 2)
+        );
     }
 
     #[test]
@@ -509,6 +552,62 @@ mod tests {
             assert_eq!(paths.invocation_cwd(), None);
             assert_eq!(paths.logical(input), input);
             assert_eq!(paths.physical(input), input);
+            assert_eq!(paths.logical_depth(input), 2);
+            assert_eq!(paths.logical_with_depth(input), (input.to_path_buf(), 2));
         }
+    }
+
+    #[test]
+    fn rooted_paths_preserve_drive_and_root_semantics_with_trailing_separators() {
+        let unix = ProjectPaths::rooted_with_cwd(PathBuf::from("/"), PathBuf::from("/"));
+        assert_eq!(unix.logical(Path::new("/")), PathBuf::from("."));
+        assert_eq!(unix.logical(Path::new(".//")), PathBuf::from("."));
+        assert_eq!(unix.logical(Path::new("src/")), PathBuf::from("src"));
+
+        let win = ProjectPaths::rooted_with_cwd(PathBuf::from(r"C:\"), PathBuf::from(r"C:\sub"));
+        assert_eq!(win.logical(Path::new(r"C:\")), PathBuf::from("."));
+        assert_eq!(win.logical(Path::new(r"C:\sub\")), PathBuf::from("sub"));
+        assert_eq!(
+            win.logical(Path::new(r"C:file.rs")),
+            PathBuf::from("sub/file.rs")
+        );
+    }
+
+    #[test]
+    fn redundant_leading_dot_and_separators_stay_relative_in_lexical_paths() {
+        let unix = ProjectPaths::rooted_with_cwd(PathBuf::from("/repo"), PathBuf::from("/repo"));
+        assert_eq!(unix.logical(Path::new(".//src")), PathBuf::from("src"));
+        assert_eq!(unix.logical(Path::new("././src")), PathBuf::from("src"));
+        assert_eq!(
+            unix.logical(Path::new(".///server/share")),
+            PathBuf::from("server/share")
+        );
+        assert_eq!(unix.logical(Path::new("./C:/foo")), PathBuf::from("C:/foo"));
+        assert_eq!(
+            unix.physical(Path::new(".//src")),
+            PathBuf::from("/repo/src")
+        );
+        assert_eq!(unix.logical_depth(Path::new(".//src/lib.rs")), 2);
+
+        let unix_sub =
+            ProjectPaths::rooted_with_cwd(PathBuf::from("/repo"), PathBuf::from("/repo/core"));
+        assert_eq!(
+            unix_sub.logical(Path::new(".//src")),
+            PathBuf::from("core/src")
+        );
+        assert_eq!(
+            unix_sub.logical(Path::new("./C:/foo")),
+            PathBuf::from("core/C:/foo")
+        );
+
+        let win =
+            ProjectPaths::rooted_with_cwd(PathBuf::from(r"C:\repo"), PathBuf::from(r"C:\repo"));
+        assert_eq!(win.logical(Path::new(r".\\src")), PathBuf::from("src"));
+        assert_eq!(win.logical(Path::new(".//src")), PathBuf::from("src"));
+        assert_eq!(win.logical(Path::new(r".\.\src")), PathBuf::from("src"));
+        assert_eq!(
+            win.physical(Path::new(r".\\src")),
+            PathBuf::from("C:/repo/src")
+        );
     }
 }

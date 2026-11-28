@@ -138,9 +138,8 @@ impl TrendLineFormatter {
         let delta_str = format_delta(delta);
 
         // Calculate percentage if possible
-        let pct_str = calculate_percentage(delta, current)
-            .map(|pct| format!(" ({pct:+.1}%)"))
-            .unwrap_or_default();
+        let pct_str =
+            calculate_percentage(delta, current).map_or_default(|pct| format!(" ({pct:+.1}%)"));
 
         if self.use_colors {
             let color = trend_color(delta);
@@ -166,8 +165,7 @@ pub fn format_trend_header(trend: &TrendDelta) -> String {
     let relative_time = trend
         .previous_timestamp
         .and_then(format_relative_time)
-        .map(|rel| format!(" ({rel})"))
-        .unwrap_or_default();
+        .map_or_default(|rel| format!(" ({rel})"));
 
     match (&trend.previous_git_ref, &trend.previous_git_branch) {
         (Some(commit), Some(branch)) => {

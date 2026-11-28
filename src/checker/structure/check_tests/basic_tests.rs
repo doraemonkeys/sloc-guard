@@ -50,9 +50,9 @@ fn checker_enabled_with_allowlist_rule() {
 #[test]
 fn check_empty_stats_returns_no_violations() {
     let checker = StructureChecker::new(&config_with_file_limit(10)).unwrap();
-    let stats = HashMap::new();
+    let tree = ScannedDirTree::empty();
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&tree);
 
     assert!(violations.is_empty());
 }
@@ -61,9 +61,9 @@ fn check_empty_stats_returns_no_violations() {
 fn check_under_limit_returns_no_violations() {
     let checker = StructureChecker::new(&config_with_file_limit(10)).unwrap();
     let mut stats = HashMap::new();
-    stats.insert(PathBuf::from("src"), dir_stats(5, 2, 0));
+    insert_populated_dir(&mut stats, "src", 5, 2, 0);
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
 
     assert!(violations.is_empty());
 }
@@ -76,7 +76,7 @@ fn violations_sorted_by_path() {
     stats.insert(PathBuf::from("a_dir"), dir_stats(10, 0, 0));
     stats.insert(PathBuf::from("m_dir"), dir_stats(10, 0, 0));
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
 
     assert_eq!(violations.len(), 3);
     assert_eq!(violations[0].path, PathBuf::from("a_dir"));

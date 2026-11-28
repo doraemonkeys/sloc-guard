@@ -422,3 +422,24 @@ fn find_matching_allowlist_rule_returns_first_match() {
     let none_rule = config.find_matching_allowlist_rule(Path::new("project/docs"));
     assert!(none_rule.is_none());
 }
+
+#[test]
+fn find_matching_allowlist_rule_normalizes_trailing_slash_candidates() {
+    let descendants = AllowlistRuleBuilder::new("src/**".to_string())
+        .build()
+        .unwrap();
+    let direct_children = AllowlistRuleBuilder::new("src/*".to_string())
+        .build()
+        .unwrap();
+    let exact = AllowlistRuleBuilder::new("src".to_string())
+        .build()
+        .unwrap();
+    let config = StructureScanConfig::new(TestConfigParams {
+        allowlist_rules: vec![descendants, direct_children, exact],
+        ..Default::default()
+    })
+    .unwrap();
+
+    let matched = config.find_matching_allowlist_rule(Path::new("src/"));
+    assert_eq!(matched.map(|rule| rule.scope.as_str()), Some("src"));
+}

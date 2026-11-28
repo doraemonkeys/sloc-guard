@@ -10,8 +10,8 @@ pub use explain::{
     WarnAtSource,
 };
 pub use result::CheckResult;
-pub use structure::StructureChecker;
 pub use structure::violation::{DirStats, StructureViolation, ViolationCategory, ViolationType};
+pub use structure::{InvalidDirTreeError, ScannedDirTree, StructureCheckReport, StructureChecker};
 pub use threshold::ThresholdChecker;
 
 use std::path::Path;

@@ -267,11 +267,11 @@ pub struct CheckArgs {
     #[arg(long, value_name = "COUNT")]
     pub max_files: Option<i64>,
 
-    /// Maximum subdirectories per directory (overrides config [structure] defaults; rules take precedence)
+    /// Maximum subdirectories per directory (overrides config [structure] defaults; rules take precedence; skips dirs with no visible files)
     #[arg(long, value_name = "COUNT")]
     pub max_dirs: Option<i64>,
 
-    /// Maximum directory depth (overrides config [structure] defaults; rules take precedence)
+    /// Maximum directory depth (overrides config [structure] defaults; rules take precedence; skips dirs with no visible files)
     #[arg(long, value_name = "DEPTH")]
     pub max_depth: Option<i64>,
 

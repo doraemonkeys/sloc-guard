@@ -3,6 +3,7 @@ mod composite;
 mod directory;
 mod filter;
 mod structure_config;
+mod structure_scan;
 
 pub use allowlist::{AllowlistRule, AllowlistRuleBuilder};
 pub use composite::{CompositeScanner, scan_files, scan_files_with_project_paths};
@@ -16,45 +17,97 @@ pub use structure_config::TestConfigParams;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::checker::{DirStats, StructureViolation};
+use crate::checker::{DirStats, InvalidDirTreeError, ScannedDirTree, StructureViolation};
 use crate::error::Result;
 use crate::project::{ProjectPaths, UNROOTED_PROJECT_PATHS};
 
-/// Result of unified directory scan with structure stats.
+/// Result of unified directory scan with raw structure stats.
 #[derive(Debug, Clone, Default)]
 pub struct ScanResult {
     /// All file paths discovered during scanning.
     pub files: Vec<PathBuf>,
-    /// Directory statistics: raw immediate child inventory and depth.
+    /// Raw directory statistics: immediate child inventory and depth for every
+    /// directory reached by the scan (not pruned itself by `scanner.exclude`,
+    /// `.gitignore`, or symlink handling).
     pub dir_stats: HashMap<PathBuf, DirStats>,
-    /// Allowlist violations detected during scanning.
+    /// Allowlist/denylist/naming violations detected during scanning.
+    pub allowlist_violations: Vec<StructureViolation>,
+}
+
+/// Structure-checking inputs after physical tree validation and logical-path rebasing.
+///
+/// Building [`ScannedDirTree`] before rebasing preserves parent/child topology even when
+/// logical paths fold `..` segments across the configuration root (e.g., `-c configs/foo.toml .`
+/// or `check ..`).
+#[derive(Debug, Clone, Default)]
+pub struct RebasedStructureScan {
+    /// Logical file paths (configuration-root-relative) for sibling checking.
+    pub files: Vec<PathBuf>,
+    /// Validated, pre-analyzed directory tree rebased to logical paths.
+    pub dir_tree: ScannedDirTree,
+    /// Allowlist/denylist/naming violations rebased to logical paths.
     pub allowlist_violations: Vec<StructureViolation>,
 }
 
 impl ScanResult {
-    /// Rebase paths used for rules, output, and persistent identity to the configuration root.
+    /// Merge another scan result into this one.
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.files.extend(other.files);
+        self.dir_stats.extend(other.dir_stats);
+        self.allowlist_violations.extend(other.allowlist_violations);
+    }
+
+    /// Consume this scan result and build a validated [`ScannedDirTree`] without cloning
+    /// directory inventories.
+    ///
+    /// # Errors
+    /// Returns [`InvalidDirTreeError`] if `dir_stats` violates parent/child closure.
+    pub fn into_dir_tree(self) -> std::result::Result<ScannedDirTree, InvalidDirTreeError> {
+        ScannedDirTree::try_from_dir_stats(self.dir_stats)
+    }
+
+    /// Validate and analyze the directory tree in physical path space, then project it into
+    /// configuration-root-relative logical paths.
+    ///
+    /// # Errors
+    /// Returns [`InvalidDirTreeError`] if `dir_stats` violates parent/child closure.
+    pub(crate) fn into_rebased_dir_tree(
+        self,
+        project_paths: &ProjectPaths,
+    ) -> std::result::Result<ScannedDirTree, InvalidDirTreeError> {
+        let mut dir_tree = ScannedDirTree::try_from_dir_stats(self.dir_stats)?;
+        dir_tree.rebase_logical_paths(project_paths);
+        Ok(dir_tree)
+    }
+
+    /// Validate the directory tree in physical path space, then rebase the tree, file list,
+    /// and scan-time allowlist violations to configuration-root-relative logical paths.
     ///
     /// Directory traversal initially retains physical paths so files can be opened and filtered by
-    /// git. Callers should clone the physical file list before rebasing it for structure checks.
-    pub(crate) fn rebase_logical_paths(&mut self, project_paths: &ProjectPaths) {
+    /// git. Callers should clone the physical file list before calling this method.
+    ///
+    /// # Errors
+    /// Returns [`InvalidDirTreeError`] if `dir_stats` violates parent/child closure.
+    pub(crate) fn into_rebased_structure(
+        mut self,
+        project_paths: &ProjectPaths,
+    ) -> std::result::Result<RebasedStructureScan, InvalidDirTreeError> {
+        let mut dir_tree = ScannedDirTree::try_from_dir_stats(self.dir_stats)?;
+        dir_tree.rebase_logical_paths(project_paths);
+
         for file in &mut self.files {
             *file = project_paths.logical(file);
         }
 
-        self.dir_stats = std::mem::take(&mut self.dir_stats)
-            .into_iter()
-            .map(|(path, mut stats)| {
-                let logical = project_paths.logical(&path);
-                if project_paths.config_root().is_some() {
-                    stats.depth = project_paths.logical_depth(&path);
-                }
-                (logical, stats)
-            })
-            .collect();
-
         for violation in &mut self.allowlist_violations {
             violation.path = project_paths.logical(&violation.path);
         }
+
+        Ok(RebasedStructureScan {
+            files: self.files,
+            dir_tree,
+            allowlist_violations: self.allowlist_violations,
+        })
     }
 }
 
@@ -110,12 +163,7 @@ pub trait FileScanner: Send + Sync {
     ) -> Result<ScanResult> {
         let mut combined = ScanResult::default();
         for path in paths {
-            let result = self.scan_with_structure(path, structure_config)?;
-            combined.files.extend(result.files);
-            combined.dir_stats.extend(result.dir_stats);
-            combined
-                .allowlist_violations
-                .extend(result.allowlist_violations);
+            combined.merge(self.scan_with_structure(path, structure_config)?);
         }
         Ok(combined)
     }

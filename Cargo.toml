@@ -72,10 +72,12 @@ unexpected_cfgs = { level = "warn", check-cfg = [
 
 [lints.clippy]
 # 基础配置
-all = "deny" # 拒绝默认规则（把默认警告变成错误）
+all = { level = "deny", priority = -1 } # 拒绝默认规则（把默认警告变成错误）
 # 开启严格模式
 pedantic = { level = "warn", priority = -1 } # 对 pedantic 规则发出警告
 nursery = { level = "warn", priority = -1 }  # 对 nursery 规则发出警告
+# Nursery lint added in Rust 1.100 flags idiomatic `assert!(x.is_empty())` across tests
+assert_is_empty = "allow"
 # 开启认知复杂度检查，并设为 Deny (报错) 或 Warn (警告)
 cognitive_complexity = "deny"
 too_many_lines = "deny"

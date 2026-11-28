@@ -19,11 +19,25 @@ fn checker_enabled_with_depth_limit() {
 fn check_depth_under_limit_returns_no_violations() {
     let checker = StructureChecker::new(&config_with_depth_limit(3)).unwrap();
     let mut stats = HashMap::new();
-    stats.insert(PathBuf::from("root"), dir_stats(0, 1, 0));
-    stats.insert(PathBuf::from("root/sub1"), dir_stats(0, 1, 1));
-    stats.insert(PathBuf::from("root/sub1/sub2"), dir_stats(0, 0, 2));
+    stats.insert(
+        PathBuf::from("root"),
+        DirStats {
+            files: Vec::new(),
+            dirs: vec!["sub1".into()],
+            depth: 0,
+        },
+    );
+    stats.insert(
+        PathBuf::from("root/sub1"),
+        DirStats {
+            files: Vec::new(),
+            dirs: vec!["sub2".into()],
+            depth: 1,
+        },
+    );
+    stats.insert(PathBuf::from("root/sub1/sub2"), dir_stats(1, 0, 2));
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     assert!(violations.is_empty());
 }
 
@@ -31,17 +45,38 @@ fn check_depth_under_limit_returns_no_violations() {
 fn check_depth_over_limit_returns_violation() {
     let checker = StructureChecker::new(&config_with_depth_limit(2)).unwrap();
     let mut stats = HashMap::new();
-    stats.insert(PathBuf::from("root"), dir_stats(0, 1, 0));
-    stats.insert(PathBuf::from("root/sub1"), dir_stats(0, 1, 1));
-    stats.insert(PathBuf::from("root/sub1/sub2"), dir_stats(0, 1, 2));
+    stats.insert(
+        PathBuf::from("root"),
+        DirStats {
+            files: Vec::new(),
+            dirs: vec!["sub1".into()],
+            depth: 0,
+        },
+    );
+    stats.insert(
+        PathBuf::from("root/sub1"),
+        DirStats {
+            files: Vec::new(),
+            dirs: vec!["sub2".into()],
+            depth: 1,
+        },
+    );
+    stats.insert(
+        PathBuf::from("root/sub1/sub2"),
+        DirStats {
+            files: Vec::new(),
+            dirs: vec!["sub3".into()],
+            depth: 2,
+        },
+    );
     stats.insert(
         PathBuf::from("root/sub1/sub2/sub3"),
         dir_stats(
-            0, 0, 3, // Exceeds limit of 2
+            1, 0, 3, // Exceeds limit of 2
         ),
     );
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].violation_type, ViolationType::MaxDepth);
     assert_eq!(violations[0].actual, 3);
@@ -59,11 +94,11 @@ fn unlimited_depth_skips_check() {
     stats.insert(
         PathBuf::from("root/a/b/c/d/e/f"),
         dir_stats(
-            0, 0, 100, // Very deep, but unlimited
+            1, 0, 100, // Very deep, but unlimited
         ),
     );
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     assert!(violations.is_empty());
 }
 
@@ -83,11 +118,11 @@ fn rule_overrides_global_depth_limit() {
     stats.insert(
         PathBuf::from("src/a/b/c"),
         dir_stats(
-            0, 0, 4, // Exceeds global (2), but within rule (5)
+            1, 0, 4, // Exceeds global (2), but within rule (5)
         ),
     );
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     assert!(violations.is_empty());
 }
 
@@ -103,11 +138,11 @@ fn depth_warn_threshold() {
     stats.insert(
         PathBuf::from("root/a/b/c"),
         dir_stats(
-            0, 0, 4, // Above 3 (warn), below 5 (limit)
+            1, 0, 4, // Above 3 (warn), below 5 (limit)
         ),
     );
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     assert_eq!(violations.len(), 1);
     assert!(violations[0].is_warning);
     assert_eq!(violations[0].violation_type, ViolationType::MaxDepth);
@@ -127,11 +162,11 @@ fn depth_warn_threshold_does_not_warn_at_threshold_boundary() {
     stats.insert(
         PathBuf::from("root/a/b"),
         dir_stats(
-            0, 0, 3, // Exactly at warn threshold
+            1, 0, 3, // Exactly at warn threshold
         ),
     );
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     assert!(violations.is_empty());
 }
 
@@ -190,9 +225,9 @@ fn calculate_base_depth_simple_pattern() {
     // Verify base_depth calculation via behavior
     let mut stats = HashMap::new();
     // src/features/module at absolute depth 3, relative depth 1 (within limit)
-    stats.insert(PathBuf::from("src/features/module"), dir_stats(0, 0, 3));
+    stats.insert(PathBuf::from("src/features/module"), dir_stats(1, 0, 3));
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     assert!(violations.is_empty()); // depth 3 - base 2 = 1, within limit of 2
 }
 
@@ -209,9 +244,9 @@ fn relative_depth_uses_normalized_dot_prefixed_scope() {
     };
     let checker = StructureChecker::new(&config).unwrap();
     let mut stats = HashMap::new();
-    stats.insert(PathBuf::from("src/a/b"), dir_stats(0, 0, 3));
+    stats.insert(PathBuf::from("src/a/b"), dir_stats(1, 0, 3));
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
 
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].violation_type, ViolationType::MaxDepth);
@@ -235,9 +270,9 @@ fn relative_depth_allows_deep_nesting_within_base() {
 
     let mut stats = HashMap::new();
     // src/features/module/sub at absolute depth 4, relative depth 2
-    stats.insert(PathBuf::from("src/features/module/sub"), dir_stats(0, 0, 4));
+    stats.insert(PathBuf::from("src/features/module/sub"), dir_stats(1, 0, 4));
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     assert!(violations.is_empty()); // 4 - 2 = 2, exactly at limit
 }
 
@@ -260,11 +295,11 @@ fn relative_depth_violates_when_too_deep() {
     stats.insert(
         PathBuf::from("src/features/a/b/c"),
         dir_stats(
-            0, 0, 5, // absolute depth
+            1, 0, 5, // absolute depth
         ),
     );
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].violation_type, ViolationType::MaxDepth);
     assert_eq!(violations[0].actual, 3); // relative depth (5 - 2)
@@ -287,9 +322,9 @@ fn relative_depth_false_uses_absolute_depth() {
 
     let mut stats = HashMap::new();
     // src/features/module at absolute depth 3 (exceeds limit of 2)
-    stats.insert(PathBuf::from("src/features/module"), dir_stats(0, 0, 3));
+    stats.insert(PathBuf::from("src/features/module"), dir_stats(1, 0, 3));
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].actual, 3); // absolute depth
     assert_eq!(violations[0].limit, 2);
@@ -314,10 +349,10 @@ fn relative_depth_with_wildcard_in_middle() {
     // src/feature/utils/helpers at depth 4, base_depth=1, relative=3 (exceeds 1)
     stats.insert(
         PathBuf::from("src/feature/utils/helpers"),
-        dir_stats(0, 0, 4),
+        dir_stats(1, 0, 4),
     );
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].actual, 3); // 4 - 1 = 3
     assert_eq!(violations[0].limit, 1);
@@ -338,9 +373,9 @@ fn relative_depth_with_double_star_at_start() {
     let checker = StructureChecker::new(&config).unwrap();
 
     let mut stats = HashMap::new();
-    stats.insert(PathBuf::from("a/b/c/d"), dir_stats(0, 0, 4));
+    stats.insert(PathBuf::from("a/b/c/d"), dir_stats(1, 0, 4));
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     // base_depth = 0, so relative = absolute = 4, exceeds limit 3
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].actual, 4);
@@ -365,11 +400,11 @@ fn relative_depth_warn_threshold() {
     stats.insert(
         PathBuf::from("src/features/a/b/c/d"),
         dir_stats(
-            0, 0, 6, // abs depth
+            1, 0, 6, // abs depth
         ),
     );
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     assert_eq!(violations.len(), 1);
     assert!(violations[0].is_warning);
     assert_eq!(violations[0].actual, 4); // relative depth (6 - 2)
@@ -398,10 +433,10 @@ fn relative_depth_moving_base_works() {
     // relative = 6 - 4 = 2 (within limit)
     stats.insert(
         PathBuf::from("packages/core/src/features/module/sub"),
-        dir_stats(0, 0, 6),
+        dir_stats(1, 0, 6),
     );
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     assert!(violations.is_empty());
 }
 
@@ -422,9 +457,9 @@ fn relative_depth_saturating_sub_for_shallow_paths() {
 
     let mut stats = HashMap::new();
     // Path matching the pattern but with depth=1 (should result in relative 0)
-    stats.insert(PathBuf::from("src/features"), dir_stats(0, 0, 2));
+    stats.insert(PathBuf::from("src/features"), dir_stats(1, 0, 2));
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     // relative = 2 - 2 = 0, within limit of 1
     assert!(violations.is_empty());
 }

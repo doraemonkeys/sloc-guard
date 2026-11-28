@@ -287,9 +287,11 @@ fn run_check_with_cli_max_files_overrides_config() {
 fn run_check_with_cli_max_dirs_overrides_config() {
     let temp_dir = TempDir::new().unwrap();
 
-    std::fs::create_dir(temp_dir.path().join("sub1")).unwrap();
-    std::fs::create_dir(temp_dir.path().join("sub2")).unwrap();
-    std::fs::create_dir(temp_dir.path().join("sub3")).unwrap();
+    for name in ["sub1", "sub2", "sub3"] {
+        let sub = temp_dir.path().join(name);
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("mod.rs"), "").unwrap();
+    }
 
     let args = make_check_args_with_structure(vec![temp_dir.path().to_path_buf()], None, Some(2));
 
@@ -298,4 +300,234 @@ fn run_check_with_cli_max_dirs_overrides_config() {
     let result = run_check_impl(&args, &cli);
     assert!(result.is_ok());
     assert_eq!(result.unwrap(), EXIT_THRESHOLD_EXCEEDED);
+}
+
+// =============================================================================
+// Omitted No-Visible-File Directory Notice Tests
+// =============================================================================
+
+#[test]
+fn select_omitted_dirs_notice_handles_zero_active_and_populated_modes() {
+    use crate::checker::StructureCheckReport;
+
+    let none_omitted = StructureCheckReport {
+        violations: Vec::new(),
+        active_dir_count: 0,
+        omitted_no_file_dir_count: 0,
+    };
+    assert_eq!(
+        select_omitted_dirs_notice(&none_omitted, false, 1, true),
+        None
+    );
+
+    // Zero-active scan: shown in text mode (even without -v) and under -v,
+    // suppressed in non-text without -v and under --quiet.
+    let zero_active_one = StructureCheckReport {
+        violations: Vec::new(),
+        active_dir_count: 0,
+        omitted_no_file_dir_count: 1,
+    };
+    assert_eq!(
+        select_omitted_dirs_notice(&zero_active_one, true, 1, true),
+        None
+    );
+    assert_eq!(
+        select_omitted_dirs_notice(&zero_active_one, false, 0, false),
+        None
+    );
+    let notice = select_omitted_dirs_notice(&zero_active_one, false, 0, true).unwrap();
+    assert_eq!(notice, OmittedDirsNotice::ZeroActive { omitted_paths: 1 });
+    assert_eq!(
+        notice.message(),
+        "No visible files found; skipped 1 directory path for directory limits."
+    );
+    assert_eq!(
+        notice.suggestion(),
+        Some(
+            "Add .gitkeep (or another permitted file) to keep an intentional empty directory counted"
+        )
+    );
+
+    let zero_active_many = StructureCheckReport {
+        violations: Vec::new(),
+        active_dir_count: 0,
+        omitted_no_file_dir_count: 4,
+    };
+    let notice = select_omitted_dirs_notice(&zero_active_many, false, 1, false).unwrap();
+    assert_eq!(notice, OmittedDirsNotice::ZeroActive { omitted_paths: 4 });
+    assert_eq!(
+        notice.message(),
+        "No visible files found; skipped 4 directory paths for directory limits."
+    );
+    assert_eq!(
+        notice.suggestion(),
+        Some(
+            "Add .gitkeep (or another permitted file) to keep intentional empty directories counted"
+        )
+    );
+
+    // Populated scan: silent without -v, surfaced under -v, suppressed by --quiet.
+    let populated_one = StructureCheckReport {
+        violations: Vec::new(),
+        active_dir_count: 3,
+        omitted_no_file_dir_count: 1,
+    };
+    assert_eq!(
+        select_omitted_dirs_notice(&populated_one, false, 0, true),
+        None
+    );
+    assert_eq!(
+        select_omitted_dirs_notice(&populated_one, true, 1, true),
+        None
+    );
+    let notice = select_omitted_dirs_notice(&populated_one, false, 1, true).unwrap();
+    assert_eq!(notice, OmittedDirsNotice::Verbose { omitted_paths: 1 });
+    assert_eq!(
+        notice.message(),
+        "Skipped 1 directory path with no visible files for directory limits."
+    );
+    assert_eq!(notice.suggestion(), None);
+
+    let populated_many = StructureCheckReport {
+        violations: Vec::new(),
+        active_dir_count: 3,
+        omitted_no_file_dir_count: 3,
+    };
+    let notice = select_omitted_dirs_notice(&populated_many, false, 1, false).unwrap();
+    assert_eq!(notice, OmittedDirsNotice::Verbose { omitted_paths: 3 });
+    assert_eq!(
+        notice.message(),
+        "Skipped 3 directory paths with no visible files for directory limits."
+    );
+}
+
+// =============================================================================
+// Pure SLOC vs Structure-Aware Scanner Dispatch Tests
+// =============================================================================
+
+#[test]
+fn scan_or_filter_files_routes_pure_sloc_to_scan_all() {
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::scanner::{ScanResult, StructureScanConfig};
+
+    struct SpyScanner {
+        scan_all_calls: Arc<AtomicUsize>,
+        structure_calls: Arc<AtomicUsize>,
+        files: Vec<PathBuf>,
+    }
+
+    impl FileScanner for SpyScanner {
+        fn scan(&self, _root: &Path) -> crate::Result<Vec<PathBuf>> {
+            Ok(self.files.clone())
+        }
+
+        fn scan_all(&self, _paths: &[PathBuf]) -> crate::Result<Vec<PathBuf>> {
+            self.scan_all_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.files.clone())
+        }
+
+        fn scan_with_structure(
+            &self,
+            _root: &Path,
+            _structure_config: Option<&StructureScanConfig>,
+        ) -> crate::Result<ScanResult> {
+            Ok(ScanResult {
+                files: self.files.clone(),
+                ..Default::default()
+            })
+        }
+
+        fn scan_all_with_structure(
+            &self,
+            _paths: &[PathBuf],
+            _structure_config: Option<&StructureScanConfig>,
+        ) -> crate::Result<ScanResult> {
+            self.structure_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ScanResult {
+                files: self.files.clone(),
+                ..Default::default()
+            })
+        }
+    }
+
+    let temp_dir = TempDir::new().unwrap();
+    let sample_file = temp_dir.path().join("lib.rs");
+    let cli = make_cli_for_check(ColorChoice::Never, 0, true, true);
+    let args = make_check_args(vec![temp_dir.path().to_path_buf()]);
+    let paths = args.paths.clone();
+
+    // 1. Pure SLOC: disabled structure checker + no structure_scan_config -> uses scan_all().
+    let scan_all_calls = Arc::new(AtomicUsize::new(0));
+    let structure_calls = Arc::new(AtomicUsize::new(0));
+    let config = Config::default();
+    let ctx = CheckContext::new(
+        LanguageRegistry::default(),
+        ThresholdChecker::new(config.clone()).unwrap(),
+        Some(crate::checker::StructureChecker::new(&config.structure).unwrap()),
+        None,
+        Box::new(SpyScanner {
+            scan_all_calls: Arc::clone(&scan_all_calls),
+            structure_calls: Arc::clone(&structure_calls),
+            files: vec![sample_file.clone()],
+        }),
+        Box::new(RealFileReader),
+    );
+    let (files, scan_result, skip_structure) =
+        scan_or_filter_files(&args, &cli, &paths, &ctx, temp_dir.path()).unwrap();
+    assert_eq!(files, vec![sample_file.clone()]);
+    assert!(scan_result.is_none());
+    assert!(skip_structure);
+    assert_eq!(scan_all_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(structure_calls.load(Ordering::SeqCst), 0);
+
+    // 2. Global allow/deny only (structure_scan_config = Some, checker disabled) -> uses structure scan.
+    let scan_all_calls = Arc::new(AtomicUsize::new(0));
+    let structure_calls = Arc::new(AtomicUsize::new(0));
+    let ctx_allowlist = CheckContext::new(
+        LanguageRegistry::default(),
+        ThresholdChecker::new(config.clone()).unwrap(),
+        Some(crate::checker::StructureChecker::new(&config.structure).unwrap()),
+        Some(StructureScanConfig::default()),
+        Box::new(SpyScanner {
+            scan_all_calls: Arc::clone(&scan_all_calls),
+            structure_calls: Arc::clone(&structure_calls),
+            files: vec![sample_file.clone()],
+        }),
+        Box::new(RealFileReader),
+    );
+    let (files, scan_result, skip_structure) =
+        scan_or_filter_files(&args, &cli, &paths, &ctx_allowlist, temp_dir.path()).unwrap();
+    assert_eq!(files, vec![sample_file.clone()]);
+    assert!(scan_result.is_some());
+    assert!(!skip_structure);
+    assert_eq!(scan_all_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(structure_calls.load(Ordering::SeqCst), 1);
+
+    // 3. Enabled StructureChecker without structure_scan_config -> still uses structure scan.
+    let scan_all_calls = Arc::new(AtomicUsize::new(0));
+    let structure_calls = Arc::new(AtomicUsize::new(0));
+    let mut structure_config = Config::default();
+    structure_config.structure.max_files = Some(10);
+    let ctx_checker = CheckContext::new(
+        LanguageRegistry::default(),
+        ThresholdChecker::new(structure_config.clone()).unwrap(),
+        Some(crate::checker::StructureChecker::new(&structure_config.structure).unwrap()),
+        None,
+        Box::new(SpyScanner {
+            scan_all_calls: Arc::clone(&scan_all_calls),
+            structure_calls: Arc::clone(&structure_calls),
+            files: vec![sample_file.clone()],
+        }),
+        Box::new(RealFileReader),
+    );
+    let (files, scan_result, skip_structure) =
+        scan_or_filter_files(&args, &cli, &paths, &ctx_checker, temp_dir.path()).unwrap();
+    assert_eq!(files, vec![sample_file]);
+    assert!(scan_result.is_some());
+    assert!(!skip_structure);
+    assert_eq!(scan_all_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(structure_calls.load(Ordering::SeqCst), 1);
 }

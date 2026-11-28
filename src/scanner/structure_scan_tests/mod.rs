@@ -6,6 +6,7 @@ use crate::project::ProjectPaths;
 mod allow_mode_tests;
 mod basic_tests;
 mod dot_prefix_scope_tests;
+mod empty_dir_pruning_tests;
 mod exclude_pruning_tests;
 
 /// Test filter that accepts all files.

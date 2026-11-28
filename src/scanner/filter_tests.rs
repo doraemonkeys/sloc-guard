@@ -132,3 +132,14 @@ fn dot_prefixed_exclusion_is_normalized_to_the_logical_root() {
     assert!(!filter.should_include(&project_root.join("vendor/a.rs")));
     assert!(filter.should_include(&project_root.join("apps/vendor/a.rs")));
 }
+
+#[test]
+fn unrooted_directory_pruner_matches_trailing_slash_scan_root() {
+    let filter = GlobFilter::new(Vec::new(), &["src/**".to_string()]).unwrap();
+    let pruner = filter.directory_pruner();
+
+    assert!(pruner(Path::new("src")));
+    assert!(pruner(Path::new("src/")));
+    assert!(pruner(Path::new("./src/")));
+    assert!(!pruner(Path::new("other/")));
+}

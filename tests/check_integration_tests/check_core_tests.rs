@@ -332,3 +332,120 @@ fn check_nonexistent_path_handles_gracefully() {
         .assert()
         .success(); // Empty directory scan should pass
 }
+
+// =============================================================================
+// Path-Folding & Parent-Target Structure Scan Regression Tests
+// =============================================================================
+
+#[test]
+fn check_with_subdirectory_config_flag_scans_repo_root_without_tree_error() {
+    let fixture = TestFixture::new();
+    fixture.create_file(
+        "configs/sloc-guard.toml",
+        r#"
+version = "2"
+
+[scanner]
+gitignore = false
+exclude = []
+
+[content]
+extensions = ["rs"]
+max_lines = 100
+
+[structure]
+max_dirs = 1
+"#,
+    );
+    fixture.create_rust_file("src/main.rs", 5);
+    std::fs::create_dir(fixture.path().join("empty_dir")).unwrap();
+
+    // Repo root has 2 populated child dirs (`configs` and `src`) plus 1 empty dir:
+    // exceeds max_dirs=1 with Exit 1 (threshold exceeded), never Exit 2 (InvalidDirTree).
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args([
+            "check",
+            "-c",
+            "configs/sloc-guard.toml",
+            ".",
+            "--no-sloc-cache",
+        ])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("incomplete directory tree").not());
+
+    // Raising max_dirs to 2 passes cleanly (`empty_dir` is omitted).
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args([
+            "check",
+            "-c",
+            "configs/sloc-guard.toml",
+            ".",
+            "--max-dirs",
+            "2",
+            "--no-sloc-cache",
+            "--quiet",
+        ])
+        .assert()
+        .success();
+
+    // Multi-level nested config (`a/b/sloc-guard.toml`) also folds cleanly without crashing.
+    fixture.create_file(
+        "a/b/sloc-guard.toml",
+        r#"
+version = "2"
+
+[scanner]
+gitignore = false
+exclude = []
+
+[structure]
+max_dirs = 5
+"#,
+    );
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args([
+            "check",
+            "-c",
+            "a/b/sloc-guard.toml",
+            ".",
+            "--no-sloc-cache",
+            "--quiet",
+        ])
+        .assert()
+        .success();
+}
+
+#[test]
+fn check_parent_directory_from_repo_root_does_not_crash() {
+    let workspace = TestFixture::new();
+    workspace.create_file(
+        "myrepo/.sloc-guard.toml",
+        r#"
+version = "2"
+
+[scanner]
+gitignore = false
+exclude = []
+
+[content]
+extensions = ["rs"]
+max_lines = 100
+
+[structure]
+max_dirs = 5
+"#,
+    );
+    workspace.create_rust_file("myrepo/src/lib.rs", 5);
+    workspace.create_rust_file("other/mod.rs", 5);
+
+    // Scanning `..` from `myrepo` includes `../myrepo`, which rebases to `.` under `..`.
+    sloc_guard!()
+        .current_dir(workspace.path().join("myrepo"))
+        .args(["check", "..", "--no-sloc-cache", "--quiet"])
+        .assert()
+        .success();
+}

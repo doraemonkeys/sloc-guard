@@ -3,12 +3,15 @@
 //! Contains pre-compiled glob matchers and resolved limit structures
 //! used internally by the `StructureChecker` implementation.
 
+use std::ffi::OsStr;
 use std::path::Path;
 
 use globset::{GlobMatcher, GlobSet, GlobSetBuilder};
 
 use crate::error::{Result, SlocGuardError};
-use crate::project::{ScopeMatcher, compile_logical_path_glob, matching_logical_path_globs};
+use crate::project::{
+    ScopeMatcher, compile_logical_path_glob, matching_logical_path_globs_with_basename,
+};
 
 /// Compiled `count_exclude` patterns with logical-path semantics.
 ///
@@ -48,14 +51,25 @@ impl CompiledCountExclude {
         &self.patterns
     }
 
-    /// Indices into [`Self::patterns`] matching a logical child path.
-    pub(super) fn matching_pattern_indices(&self, logical_path: &Path) -> Vec<usize> {
-        matching_logical_path_globs(&self.matcher, &self.patterns, logical_path)
+    /// Indices into [`Self::patterns`] matching a logical child path and its explicit basename.
+    pub(super) fn matching_pattern_indices_with_basename(
+        &self,
+        logical_path: &Path,
+        basename: &OsStr,
+    ) -> Vec<usize> {
+        matching_logical_path_globs_with_basename(
+            &self.matcher,
+            &self.patterns,
+            logical_path,
+            basename,
+        )
     }
 
-    /// Whether a logical child path is excluded from structure counting.
-    pub(super) fn matches(&self, logical_path: &Path) -> bool {
-        !self.matching_pattern_indices(logical_path).is_empty()
+    /// Whether a logical child path (with explicit basename) is excluded from structure counting.
+    pub(super) fn matches_with_basename(&self, logical_path: &Path, basename: &OsStr) -> bool {
+        !self
+            .matching_pattern_indices_with_basename(logical_path, basename)
+            .is_empty()
     }
 }
 
@@ -151,4 +165,16 @@ pub(super) struct StructureLimits<'a> {
     /// the counting caliber, so this is resolved by the same last-match pass.
     pub count_exclude: Option<&'a CompiledCountExclude>,
     pub override_reason: Option<String>,
+}
+
+impl StructureLimits<'_> {
+    /// Effective depth evaluated against `max_depth`, accounting for `relative_depth`.
+    #[must_use]
+    pub const fn effective_depth(&self, depth: usize) -> usize {
+        if self.relative_depth {
+            depth.saturating_sub(self.base_depth)
+        } else {
+            depth
+        }
+    }
 }

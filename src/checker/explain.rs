@@ -135,11 +135,13 @@ pub struct CountExcludeHits {
 
 /// Raw vs effective child counts for an explained directory.
 ///
-/// Raw counts describe the supplied inventory; effective counts result from
-/// applying the active `count_exclude` union to that inventory and are what
-/// limits compare against for the same roster. The CLI supplies the
-/// config-driven scan's roster (see [`DirInventorySource`]), so these are the
-/// numbers `check` enforces unless check-time CLI flags alter its scan.
+/// Raw counts describe the scanned immediate children of the directory (after
+/// `scanner.exclude`, `.gitignore`, and no-follow symlink handling); effective
+/// counts result from omitting child directories whose subtrees have no visible
+/// files and applying the active `count_exclude` union, and are what limits
+/// compare against. The CLI supplies the config-driven scan's raw tree (see
+/// [`DirInventorySource`]), so these are the numbers `check` enforces unless
+/// check-time CLI flags alter its scan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct StructureCounts {
     pub raw_file_count: usize,
@@ -150,34 +152,51 @@ pub struct StructureCounts {
 
 /// Child inventory supplied to [`crate::checker::StructureChecker::explain`].
 ///
-/// The CLI inventories a directory by scanning under the loaded
-/// configuration's exclusion regime (`scanner.exclude`, gitignore, no-follow
-/// symlink handling) — the same regime `check` scans under. Check-time CLI
-/// flags (`--exclude`, `--no-gitignore`, scan roots) can still change what
-/// `check` sees; that residual divergence is not knowable from configuration
-/// and is labeled, not resolved, in the output.
+/// The CLI inventories directories by scanning under the loaded
+/// configuration's exclusion regime (`scanner.exclude`, gitignore, and
+/// no-follow symlink handling) — the same regime `check` scans under.
+/// `StructureChecker::explain` derives from that raw tree whether the target
+/// directory was excluded from the scan, has no visible files in its subtree,
+/// or is active (with omitted child directory names and `count_exclude` hits).
+/// Check-time CLI flags (`--exclude`, `--no-gitignore`, scan roots) can still
+/// change what `check` sees; that residual divergence is not knowable from
+/// configuration and is labeled, not resolved, in the output.
 #[derive(Debug, Clone, Copy)]
 pub enum DirInventorySource<'a> {
-    /// Roster produced by the config-driven scan.
-    ConfiguredScan(&'a super::DirStats),
-    /// The config-driven scan never reaches this directory (scanner.exclude,
-    /// gitignore, or symlink handling prunes it), so `check` has nothing to
-    /// count here.
-    ExcludedFromScan,
+    /// Complete validated directory tree produced by the config-driven scan.
+    ConfiguredScan(&'a super::ScannedDirTree),
     /// No scan was performed; counts and per-pattern hits are unknowable.
     NotScanned,
 }
 
 /// Directory child inventory outcome in a structure explanation.
 ///
-/// Mirrors [`DirInventorySource`], with counts materialized for the scanned
-/// case. The serialized `basis` tag tells JSON consumers whether the counts
-/// exist and where the roster came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// The serialized `basis` tag tells JSON consumers whether the counts exist
+/// and where the roster came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "basis", rename_all = "snake_case")]
 pub enum DirInventory {
-    /// Counts measured from the config-driven scan's roster.
-    ConfiguredScan { counts: StructureCounts },
+    /// Counts measured from the config-driven scan's validated directory tree.
+    ConfiguredScan {
+        counts: StructureCounts,
+        /// Sorted names of immediate child directories omitted from directory
+        /// limits because their subtrees contain no visible regular files.
+        omitted_no_file_dirs: Vec<String>,
+    },
+    /// Directory subtree contains no visible regular files, so `check` omits
+    /// it from `max_dirs`/`max_depth` limits (directory allow/deny policies
+    /// still apply). Raw scanned child counts and immediate child directory
+    /// names are preserved for diagnostics.
+    NoVisibleFiles {
+        counts: StructureCounts,
+        /// Sorted names of immediate child directories (all of which also
+        /// contain no visible regular files in their subtrees).
+        omitted_no_file_dirs: Vec<String>,
+        /// Whether a finite `max_dirs` or `max_depth` limit applies to this
+        /// directory (or `max_dirs` applies to its scanned parent), meaning
+        /// omission affects directory/depth limit enforcement.
+        omitted_from_dir_limits: bool,
+    },
     /// The config-driven scan excludes this directory; `check` does not
     /// evaluate limits for it under this configuration.
     ExcludedFromScan,

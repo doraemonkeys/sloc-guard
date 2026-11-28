@@ -33,7 +33,7 @@ use crate::commands::context::{
     CheckContext, color_choice_to_mode, load_cache, load_config, resolve_config_root,
     resolve_exclude_patterns, save_cache, write_output,
 };
-use crate::output::ColorMode;
+use crate::output::{ColorMode, ErrorOutput};
 use crate::project::ProjectPaths;
 
 /// Options for running a check with injected context.
@@ -255,7 +255,7 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
     let project_root = opts.project_root;
 
     // Scan or filter files based on mode
-    let (all_files, scan_result, skip_structure_checks) =
+    let (all_files, structure_scan, skip_structure_checks) =
         scan_or_filter_files(args, cli, paths, ctx, project_root)?;
 
     // Determine fail_fast mode from CLI or config
@@ -317,10 +317,10 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
     //
     // They must be reported even when no directory count limits are configured.
     if !skip_structure_checks
-        && let Some(ref scan_result) = scan_result
-        && !scan_result.allowlist_violations.is_empty()
+        && let Some(ref structure_scan) = structure_scan
+        && !structure_scan.allowlist_violations.is_empty()
     {
-        let allowlist_results: Vec<_> = scan_result
+        let allowlist_results: Vec<_> = structure_scan
             .allowlist_violations
             .iter()
             .map(structure_violation_to_check_result)
@@ -328,28 +328,30 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
         results.extend(allowlist_results);
     }
 
-    // 5. Run structure checks if enabled (using pre-collected dir_stats from unified scan)
+    // 5. Run structure checks if enabled (using pre-validated, rebased dir tree from unified scan)
     // Skip in pure incremental mode (--files) since no directory scan was performed
     if !skip_structure_checks
-        && let Some(ref scan_result) = scan_result
+        && let Some(ref structure_scan) = structure_scan
         && let Some(ref structure_checker) = ctx.structure_checker
         && structure_checker.is_enabled()
     {
-        // Use dir_stats collected during unified scan
-        let violations = structure_checker.check(&scan_result.dir_stats);
-        let structure_results: Vec<_> = violations
+        let report = structure_checker.check_with_report(&structure_scan.dir_tree);
+        let structure_results: Vec<_> = report
+            .violations
             .iter()
             .map(structure_violation_to_check_result)
             .collect();
         results.extend(structure_results);
 
         // Check for missing sibling files (co-location enforcement)
-        let sibling_violations = structure_checker.check_siblings(&scan_result.files);
+        let sibling_violations = structure_checker.check_siblings(&structure_scan.files);
         let sibling_results: Vec<_> = sibling_violations
             .iter()
             .map(structure_violation_to_check_result)
             .collect();
         results.extend(sibling_results);
+
+        print_omitted_dirs_notice(&report, args.format == OutputFormat::Text, cli);
     }
 
     // 6. Save cache if not disabled (errors are non-critical)
@@ -440,4 +442,98 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
     }
 
     Ok(exit_code)
+}
+
+/// Notice emitted on stderr when directories with no visible files are omitted
+/// from applicable finite `max_dirs` / `max_depth` limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OmittedDirsNotice {
+    /// Entire scanned target had zero active directories (no visible files at all)
+    /// while finite directory/depth limits apply. Shown in text mode even without `-v`
+    /// so commands like `mkdir -p a b c && sloc-guard check . --max-dirs 2` do not pass
+    /// in confusing silence; populated repositories never trigger this variant.
+    ZeroActive { omitted_paths: usize },
+    /// Populated scan omitted some directory paths with no visible files.
+    /// Shown only under `-v`, keeping normal runs noise-free.
+    Verbose { omitted_paths: usize },
+}
+
+impl OmittedDirsNotice {
+    #[must_use]
+    pub fn message(self) -> String {
+        match self {
+            Self::ZeroActive { omitted_paths: 1 } => {
+                "No visible files found; skipped 1 directory path for directory limits.".to_string()
+            }
+            Self::ZeroActive { omitted_paths } => format!(
+                "No visible files found; skipped {omitted_paths} directory paths for directory limits."
+            ),
+            Self::Verbose { omitted_paths: 1 } => {
+                "Skipped 1 directory path with no visible files for directory limits.".to_string()
+            }
+            Self::Verbose { omitted_paths } => format!(
+                "Skipped {omitted_paths} directory paths with no visible files for directory limits."
+            ),
+        }
+    }
+
+    #[must_use]
+    pub const fn suggestion(self) -> Option<&'static str> {
+        match self {
+            Self::ZeroActive { omitted_paths: 1 } => Some(
+                "Add .gitkeep (or another permitted file) to keep an intentional empty directory counted",
+            ),
+            Self::ZeroActive { .. } => Some(
+                "Add .gitkeep (or another permitted file) to keep intentional empty directories counted",
+            ),
+            Self::Verbose { .. } => None,
+        }
+    }
+}
+
+/// Select the stderr notice for directories with no visible files omitted from directory limits.
+///
+/// Quiet mode always wins. Zero-active scans announce the omission in text mode (or under `-v`)
+/// so empty test trees do not silently pass without feedback. Populated scans stay silent
+/// unless `-v` is requested.
+#[must_use]
+pub const fn select_omitted_dirs_notice(
+    report: &crate::checker::StructureCheckReport,
+    quiet: bool,
+    verbose: u8,
+    human_text: bool,
+) -> Option<OmittedDirsNotice> {
+    if quiet || report.omitted_no_file_dir_count == 0 {
+        return None;
+    }
+    if report.active_dir_count == 0 {
+        if verbose > 0 || human_text {
+            Some(OmittedDirsNotice::ZeroActive {
+                omitted_paths: report.omitted_no_file_dir_count,
+            })
+        } else {
+            None
+        }
+    } else if verbose > 0 {
+        Some(OmittedDirsNotice::Verbose {
+            omitted_paths: report.omitted_no_file_dir_count,
+        })
+    } else {
+        None
+    }
+}
+
+fn print_omitted_dirs_notice(
+    report: &crate::checker::StructureCheckReport,
+    human_text: bool,
+    cli: &Cli,
+) {
+    if let Some(notice) = select_omitted_dirs_notice(report, cli.quiet, cli.verbose, human_text) {
+        let color_mode = color_choice_to_mode(cli.color);
+        ErrorOutput::new(color_mode).print_info_with_detail(
+            &notice.message(),
+            None,
+            notice.suggestion(),
+        );
+    }
 }

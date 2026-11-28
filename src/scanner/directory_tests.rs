@@ -398,7 +398,7 @@ fn directory_scanner_walkdir_prunes_excluded_directories() {
         !result
             .dir_stats
             .keys()
-            .any(|p| { p.to_string_lossy().contains("node_modules") })
+            .any(|p| p.to_string_lossy().contains("node_modules"))
     );
 }
 
@@ -440,4 +440,112 @@ fn directory_scanner_walkdir_prunes_nested_excluded() {
     // Both excluded directories' contents should be pruned
     assert!(!result.files.iter().any(|f| f.ends_with("data.json")));
     assert!(!result.files.iter().any(|f| f.ends_with("output.js")));
+}
+
+#[test]
+fn directory_scanner_scan_prunes_excluded_directories_both_walkers() {
+    use std::sync::{Arc, Mutex};
+
+    use super::GlobFilter;
+
+    struct TrackingFilter {
+        inner: GlobFilter,
+        visited: Arc<Mutex<Vec<PathBuf>>>,
+    }
+
+    impl FileFilter for TrackingFilter {
+        fn should_include(&self, path: &Path) -> bool {
+            self.visited.lock().unwrap().push(path.to_path_buf());
+            self.inner.should_include(path)
+        }
+
+        fn is_scanner_excluded(&self, path: &Path) -> bool {
+            self.inner.is_scanner_excluded(path)
+        }
+
+        fn directory_pruner(&self) -> DirectoryPruner {
+            self.inner.directory_pruner()
+        }
+
+        fn project_paths(&self) -> &ProjectPaths {
+            self.inner.project_paths()
+        }
+    }
+
+    let temp_dir = TempDir::new().unwrap();
+    let src = temp_dir.path().join("src");
+    let git_obj = temp_dir.path().join(".git").join("objects").join("00");
+    let vendor_deep = temp_dir.path().join("vendor").join("pkg").join("nested");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&git_obj).unwrap();
+    std::fs::create_dir_all(&vendor_deep).unwrap();
+    std::fs::write(src.join("main.rs"), "fn main() {}").unwrap();
+    std::fs::write(git_obj.join("abcdef"), "git object").unwrap();
+    std::fs::write(vendor_deep.join("dep.rs"), "pub fn dep() {}").unwrap();
+
+    for use_gitignore in [false, true] {
+        let visited = Arc::new(Mutex::new(Vec::new()));
+        let project_paths = ProjectPaths::rooted_with_cwd(
+            temp_dir.path().to_path_buf(),
+            temp_dir.path().to_path_buf(),
+        );
+        let filter = TrackingFilter {
+            inner: GlobFilter::with_project_paths(
+                Vec::new(),
+                &[".git/**".to_string(), "vendor/**".to_string()],
+                project_paths,
+            )
+            .unwrap(),
+            visited: Arc::clone(&visited),
+        };
+
+        let scanner = DirectoryScanner::with_gitignore(filter, use_gitignore);
+        let files = scanner.scan(temp_dir.path()).unwrap();
+
+        assert_eq!(files.len(), 1);
+        assert!(files[0].ends_with("main.rs"));
+
+        let visited_paths = visited.lock().unwrap().clone();
+        assert!(
+            !visited_paths
+                .iter()
+                .any(|p| p.starts_with(temp_dir.path().join(".git"))),
+            "use_gitignore={use_gitignore}: walker should prune .git before visiting files inside"
+        );
+        assert!(
+            !visited_paths
+                .iter()
+                .any(|p| p.starts_with(temp_dir.path().join("vendor"))),
+            "use_gitignore={use_gitignore}: walker should prune vendor before visiting files inside"
+        );
+    }
+}
+
+#[test]
+fn directory_scanner_scan_does_not_prune_non_recursive_file_glob() {
+    use super::GlobFilter;
+
+    let temp_dir = TempDir::new().unwrap();
+    let vendor = temp_dir.path().join("vendor");
+    std::fs::create_dir(&vendor).unwrap();
+    std::fs::write(vendor.join("a.rs"), "").unwrap();
+    std::fs::write(vendor.join("x.rs"), "").unwrap();
+
+    for use_gitignore in [false, true] {
+        let project_paths = ProjectPaths::rooted_with_cwd(
+            temp_dir.path().to_path_buf(),
+            temp_dir.path().to_path_buf(),
+        );
+        let filter = GlobFilter::with_project_paths(
+            Vec::new(),
+            &["vendor/[!x]*".to_string()],
+            project_paths,
+        )
+        .unwrap();
+        let scanner = DirectoryScanner::with_gitignore(filter, use_gitignore);
+        let files = scanner.scan(temp_dir.path()).unwrap();
+
+        assert!(files.iter().any(|p| p.ends_with("x.rs")));
+        assert!(!files.iter().any(|p| p.ends_with("a.rs")));
+    }
 }

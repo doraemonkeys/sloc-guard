@@ -38,7 +38,7 @@ fn multiple_matching_rules_last_match_wins() {
         ),
     );
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     // Should use second rule (100 files), not first rule (10 files)
     assert!(violations.is_empty());
 }
@@ -73,7 +73,7 @@ fn last_match_wins_more_restrictive_rule_last() {
         ),
     );
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     // Should use second rule (10 files) because it's declared LAST
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].limit, 10);
@@ -113,7 +113,7 @@ fn three_rules_last_matching_wins() {
         ),
     );
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     // Last matching rule (max_files=20) should win
     assert!(violations.is_empty());
 }
@@ -147,7 +147,7 @@ fn non_matching_rules_skipped_in_priority() {
         ),
     );
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     // Only first rule matches (max_files=10), second rule doesn't match
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].limit, 10);

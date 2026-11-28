@@ -82,8 +82,8 @@ fn scan_with_structure_respects_scanner_exclude() {
 
 #[test]
 fn scan_with_structure_records_raw_child_inventory() {
-    // The scanner is rule-agnostic: it records every child by name, and the
-    // structure checker applies count_exclude at check time.
+    // The scanner is rule-agnostic: it records every scanned child by name, and the
+    // structure checker applies no-visible-file pruning and count_exclude at check time.
     let temp_dir = TempDir::new().unwrap();
     let src_dir = temp_dir.path().join("src");
     let sub_dir = src_dir.join("sub");
@@ -153,7 +153,7 @@ fn scan_with_structure_no_violation_for_matching_files() {
 }
 
 #[test]
-fn scan_with_structure_empty_directory() {
+fn scan_with_structure_empty_directory_is_recorded_in_raw_inventory() {
     let temp_dir = TempDir::new().unwrap();
     let empty_dir = temp_dir.path().join("empty");
     std::fs::create_dir(&empty_dir).unwrap();
@@ -292,7 +292,7 @@ fn count_excluded_file_is_exempt_from_quota_but_not_from_policy() {
         ..Default::default()
     };
     let checker = crate::checker::StructureChecker::new(&structure_config).unwrap();
-    let violations = checker.check(&result.dir_stats);
+    let violations = checker.check(&result.into_dir_tree().unwrap());
     assert!(violations.is_empty());
 }
 
