@@ -328,16 +328,16 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
         results.extend(allowlist_results);
     }
 
-    // 5. Run structure checks if enabled (using pre-collected dir inventory from unified scan)
+    // 5. Run structure checks if enabled (using pre-collected raw dir inventory from unified scan)
     // Skip in pure incremental mode (--files) since no directory scan was performed
     if !skip_structure_checks
         && let Some(ref scan_result) = scan_result
         && let Some(ref structure_checker) = ctx.structure_checker
         && structure_checker.is_enabled()
     {
-        // Use active directory entries collected during unified scan
-        let violations = structure_checker.check(scan_result.active_dirs());
-        let structure_results: Vec<_> = violations
+        let report = structure_checker.check_with_report(&scan_result.dir_stats);
+        let structure_results: Vec<_> = report
+            .violations
             .iter()
             .map(structure_violation_to_check_result)
             .collect();
@@ -350,10 +350,8 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
             .map(structure_violation_to_check_result)
             .collect();
         results.extend(sibling_results);
-    }
 
-    if !skip_structure_checks && let Some(ref scan_result) = scan_result {
-        print_ignored_empty_dirs_verbose_notice(scan_result, ctx, cli);
+        print_omitted_dirs_notice(&report, args.format == OutputFormat::Text, cli);
     }
 
     // 6. Save cache if not disabled (errors are non-critical)
@@ -446,40 +444,96 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
     Ok(exit_code)
 }
 
-/// Format the verbose-only stderr notice when empty directories are omitted from directory limits.
-///
-/// Regular runs stay silent even when every scanned directory has no visible files,
-/// keeping CLI output noise-free while surfacing omitted counts under `-v`.
-#[must_use]
-pub fn format_ignored_empty_dirs_verbose_notice(ignored_empty: usize) -> Option<String> {
-    match ignored_empty {
-        0 => None,
-        1 => Some("Ignored 1 empty directory for directory limits.".to_string()),
-        count => Some(format!(
-            "Ignored {count} empty directories for directory limits."
-        )),
+/// Notice emitted on stderr when directories with no visible files are omitted
+/// from applicable finite `max_dirs` / `max_depth` limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OmittedDirsNotice {
+    /// Entire scanned target had zero active directories (no visible files at all)
+    /// while finite directory/depth limits apply. Shown in text mode even without `-v`
+    /// so commands like `mkdir -p a b c && sloc-guard check . --max-dirs 2` do not pass
+    /// in confusing silence; populated repositories never trigger this variant.
+    ZeroActive { omitted_paths: usize },
+    /// Populated scan omitted some directory paths with no visible files.
+    /// Shown only under `-v`, keeping normal runs noise-free.
+    Verbose { omitted_paths: usize },
+}
+
+impl OmittedDirsNotice {
+    #[must_use]
+    pub fn message(self) -> String {
+        match self {
+            Self::ZeroActive { omitted_paths: 1 } => {
+                "No visible files found; skipped 1 directory path for directory limits.".to_string()
+            }
+            Self::ZeroActive { omitted_paths } => format!(
+                "No visible files found; skipped {omitted_paths} directory paths for directory limits."
+            ),
+            Self::Verbose { omitted_paths: 1 } => {
+                "Skipped 1 directory path with no visible files for directory limits.".to_string()
+            }
+            Self::Verbose { omitted_paths } => format!(
+                "Skipped {omitted_paths} directory paths with no visible files for directory limits."
+            ),
+        }
+    }
+
+    #[must_use]
+    pub const fn suggestion(self) -> Option<&'static str> {
+        match self {
+            Self::ZeroActive { omitted_paths: 1 } => {
+                Some("Add .gitkeep to keep an intentional empty directory counted")
+            }
+            Self::ZeroActive { .. } => {
+                Some("Add .gitkeep to keep intentional empty directories counted")
+            }
+            Self::Verbose { .. } => None,
+        }
     }
 }
 
-fn print_ignored_empty_dirs_verbose_notice(
-    scan_result: &crate::scanner::ScanResult,
-    ctx: &CheckContext,
+/// Select the stderr notice for directories with no visible files omitted from directory limits.
+///
+/// Quiet mode always wins. Zero-active scans announce the omission in text mode (or under `-v`)
+/// so empty test trees do not silently pass without feedback. Populated scans stay silent
+/// unless `-v` is requested.
+#[must_use]
+pub const fn select_omitted_dirs_notice(
+    report: &crate::checker::StructureCheckReport,
+    quiet: bool,
+    verbose: u8,
+    human_text: bool,
+) -> Option<OmittedDirsNotice> {
+    if quiet || report.omitted_no_file_dir_count == 0 {
+        return None;
+    }
+    if report.active_dir_count == 0 {
+        if verbose > 0 || human_text {
+            Some(OmittedDirsNotice::ZeroActive {
+                omitted_paths: report.omitted_no_file_dir_count,
+            })
+        } else {
+            None
+        }
+    } else if verbose > 0 {
+        Some(OmittedDirsNotice::Verbose {
+            omitted_paths: report.omitted_no_file_dir_count,
+        })
+    } else {
+        None
+    }
+}
+
+fn print_omitted_dirs_notice(
+    report: &crate::checker::StructureCheckReport,
+    human_text: bool,
     cli: &Cli,
 ) {
-    if cli.quiet || cli.verbose == 0 {
-        return;
-    }
-    if !ctx
-        .structure_checker
-        .as_ref()
-        .is_some_and(crate::checker::StructureChecker::has_dir_or_depth_limits)
-    {
-        return;
-    }
-    if let Some(message) =
-        format_ignored_empty_dirs_verbose_notice(scan_result.total_ignored_empty_dirs())
-    {
+    if let Some(notice) = select_omitted_dirs_notice(report, cli.quiet, cli.verbose, human_text) {
         let color_mode = color_choice_to_mode(cli.color);
-        ErrorOutput::new(color_mode).print_info_with_detail(&message, None, None);
+        ErrorOutput::new(color_mode).print_info_with_detail(
+            &notice.message(),
+            None,
+            notice.suggestion(),
+        );
     }
 }

@@ -1,116 +1,81 @@
-//! Empty and effectively-empty directory pruning tests for `scan_with_structure`.
+//! Raw directory scanning, policy enforcement on empty/filter-emptied
+//! directories, and scanner-to-checker pruning integration tests.
 //!
-//! Covers physical empty directories, nested/branching empty subtrees,
-//! filter-emptied directories (all entries excluded by `.gitignore`,
-//! `scanner.exclude`, or no-follow symlink handling), intermediate wrapper
-//! directory preservation, non-code placeholder files (`.gitkeep`),
-//! immediate directory allow/deny policy enforcement on empty directories,
-//! and `ScanResult` merge/rebase precedence invariants.
+//! The scanner faithfully records every reached directory's raw child inventory
+//! and immediately enforces `allow_dirs`/`deny_dirs`/directory `deny_patterns`.
+//! `StructureChecker` then omits subtrees with no visible regular files from
+//! directory limits (`max_dirs`/`max_depth`).
 
 use std::path::PathBuf;
 
 use tempfile::TempDir;
 
 use super::*;
-use crate::checker::DirStats;
-use crate::project::ProjectPaths;
-use crate::scanner::{ScannedDir, TestConfigParams};
+use crate::checker::{DirInventory, DirInventorySource, StructureChecker};
+use crate::config::StructureConfig;
+use crate::scanner::TestConfigParams;
 
-#[test]
-fn physical_empty_subdir_is_omitted_and_tallied_on_parent() {
-    let temp_dir = TempDir::new().unwrap();
-    let src_dir = temp_dir.path().join("src");
-    let good_dir = src_dir.join("good");
-    let empty_dir = src_dir.join("empty_leftover");
-    std::fs::create_dir_all(&good_dir).unwrap();
-    std::fs::create_dir_all(&empty_dir).unwrap();
-    std::fs::write(good_dir.join("lib.rs"), "").unwrap();
-
-    let scanner = DirectoryScanner::new(AcceptAllFilter);
-    let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
-
-    let src_stats = result.dir_stats(&src_dir).expect("src should be active");
-    assert!(result.dir_stats(&good_dir).is_some());
-    assert!(result.dir_stats(&empty_dir).is_none());
-    assert_eq!(src_stats.dirs, vec!["good"]);
-    assert_eq!(src_stats.ignored_empty_dirs, 1);
-    assert!(result.has_no_visible_files(&empty_dir));
-    assert!(!result.has_no_visible_files(&src_dir));
-    assert_eq!(result.total_ignored_empty_dirs(), 1);
+fn checker_with_dir_and_depth_limits(max_dirs: i64, max_depth: i64) -> StructureChecker {
+    StructureChecker::new(&StructureConfig {
+        max_dirs: Some(max_dirs),
+        max_depth: Some(max_depth),
+        ..Default::default()
+    })
+    .unwrap()
 }
 
 #[test]
-fn nested_empty_directory_chain_cascades_upward() {
+fn scanner_records_empty_and_filter_emptied_dirs_in_raw_inventory_and_checker_omits_them() {
     let temp_dir = TempDir::new().unwrap();
-    let keep = temp_dir.path().join("src");
-    let chain_root = temp_dir.path().join("a");
-    let chain_mid = chain_root.join("b");
-    let chain_leaf = chain_mid.join("c");
-    std::fs::create_dir_all(&keep).unwrap();
-    std::fs::create_dir_all(&chain_leaf).unwrap();
-    std::fs::write(keep.join("main.rs"), "").unwrap();
-
-    let scanner = DirectoryScanner::new(AcceptAllFilter);
-    let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
-
-    assert!(result.dir_stats(&chain_root).is_none());
-    assert!(result.dir_stats(&chain_mid).is_none());
-    assert!(result.dir_stats(&chain_leaf).is_none());
-    let root_stats = result.dir_stats(temp_dir.path()).unwrap();
-    assert_eq!(root_stats.dirs, vec!["src"]);
-    assert_eq!(root_stats.ignored_empty_dirs, 1);
-    assert!(result.has_no_visible_files(&chain_root));
-    assert!(result.has_no_visible_files(&chain_mid));
-    assert!(result.has_no_visible_files(&chain_leaf));
-    assert_eq!(result.total_ignored_empty_dirs(), 3);
-}
-
-#[test]
-fn branching_empty_subtree_cascades_to_prune_parent() {
-    let temp_dir = TempDir::new().unwrap();
-    let keep = temp_dir.path().join("keep");
-    let parent = temp_dir.path().join("dead_branch");
-    let branch1 = parent.join("b1");
-    let branch2 = parent.join("b2");
-    std::fs::create_dir_all(&keep).unwrap();
-    std::fs::create_dir_all(&branch1).unwrap();
-    std::fs::create_dir_all(&branch2).unwrap();
-    std::fs::write(keep.join("main.rs"), "").unwrap();
-
-    let scanner = DirectoryScanner::new(AcceptAllFilter);
-    let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
-
-    assert!(result.dir_stats(&parent).is_none());
-    assert!(result.dir_stats(&branch1).is_none());
-    assert!(result.dir_stats(&branch2).is_none());
-    let root_stats = result.dir_stats(temp_dir.path()).unwrap();
-    assert_eq!(root_stats.dirs, vec!["keep"]);
-    assert_eq!(root_stats.ignored_empty_dirs, 1);
-}
-
-#[test]
-fn intermediate_wrapper_directories_leading_to_files_are_preserved() {
-    let temp_dir = TempDir::new().unwrap();
-    let deep = temp_dir.path().join("src").join("main").join("java");
-    std::fs::create_dir_all(&deep).unwrap();
-    std::fs::write(deep.join("App.java"), "").unwrap();
-
-    let scanner = DirectoryScanner::new(AcceptAllFilter);
-    let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
+    std::fs::write(temp_dir.path().join(".gitignore"), "*.log\n").unwrap();
 
     let src = temp_dir.path().join("src");
-    let main = src.join("main");
-    assert!(result.dir_stats(temp_dir.path()).is_some());
-    assert!(result.dir_stats(&src).is_some());
-    assert!(result.dir_stats(&main).is_some());
-    assert!(result.dir_stats(&deep).is_some());
-    assert_eq!(result.dir_stats(&src).unwrap().dirs, vec!["main"]);
-    assert_eq!(result.dir_stats(&main).unwrap().dirs, vec!["java"]);
-    assert_eq!(result.total_ignored_empty_dirs(), 0);
+    let good = src.join("good");
+    let empty_leftover = src.join("empty_leftover");
+    let empty_chain = src.join("chain").join("b").join("c");
+    let logs = src.join("logs").join("daily");
+    std::fs::create_dir_all(&good).unwrap();
+    std::fs::create_dir_all(&empty_leftover).unwrap();
+    std::fs::create_dir_all(&empty_chain).unwrap();
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(good.join("lib.rs"), "").unwrap();
+    std::fs::write(logs.join("app.log"), "").unwrap();
+
+    let scanner = DirectoryScanner::with_gitignore(AcceptAllFilter, true);
+    let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
+
+    // Scanner preserves the complete raw inventory (including empty & gitignored-only dirs).
+    assert_eq!(result.dir_stats[&src].dirs.len(), 4);
+    assert!(result.dir_stats[&empty_leftover].files.is_empty());
+    assert!(result.dir_stats[&logs].files.is_empty());
+
+    // Checker omits all no-visible-file subtrees from max_dirs and max_depth.
+    let checker = checker_with_dir_and_depth_limits(1, 2);
+    let report = checker.check_with_report(&result.dir_stats);
+    assert!(report.violations.is_empty());
+    assert_eq!(report.active_dir_count, 3); // root, src, src/good
+    // empty_leftover, chain, chain/b, chain/b/c, logs, logs/daily = 6 paths
+    assert_eq!(report.omitted_no_file_dir_count, 6);
+
+    let explanation = checker.explain(&src, DirInventorySource::ConfiguredScan(&result.dir_stats));
+    match explanation.inventory {
+        DirInventory::ConfiguredScan {
+            counts,
+            omitted_no_file_dirs,
+        } => {
+            assert_eq!(counts.raw_dir_count, 4);
+            assert_eq!(counts.effective_dir_count, 1);
+            assert_eq!(
+                omitted_no_file_dirs,
+                vec!["chain", "empty_leftover", "logs"]
+            );
+        }
+        other => panic!("expected ConfiguredScan, got {other:?}"),
+    }
 }
 
 #[test]
-fn directory_with_only_non_code_or_gitkeep_file_is_preserved() {
+fn directory_with_only_non_code_or_gitkeep_file_is_preserved_for_limits() {
     let temp_dir = TempDir::new().unwrap();
     let placeholder = temp_dir.path().join("placeholder");
     let assets = temp_dir.path().join("assets");
@@ -123,52 +88,12 @@ fn directory_with_only_non_code_or_gitkeep_file_is_preserved() {
     let scanner = DirectoryScanner::new(RustOnlyFilter);
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
-    assert!(result.dir_stats(&placeholder).is_some());
-    assert!(result.dir_stats(&assets).is_some());
-    assert_eq!(result.total_ignored_empty_dirs(), 0);
-}
-
-#[test]
-fn completely_empty_scan_root_produces_no_active_dirs() {
-    let temp_dir = TempDir::new().unwrap();
-    let sub = temp_dir.path().join("nested").join("empty");
-    std::fs::create_dir_all(&sub).unwrap();
-
-    let scanner = DirectoryScanner::new(AcceptAllFilter);
-    let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
-
-    assert_eq!(result.files, Vec::<PathBuf>::new());
-    assert_eq!(result.active_dirs().count(), 0);
-    assert!(result.has_no_visible_files(temp_dir.path()));
-    assert!(result.has_no_visible_files(&sub));
-    assert_eq!(result.total_ignored_empty_dirs(), 3);
-}
-
-#[test]
-fn directory_with_only_gitignored_files_is_omitted_from_limits_and_tallied_on_parent() {
-    let temp_dir = TempDir::new().unwrap();
-    std::fs::write(temp_dir.path().join(".gitignore"), "*.log\n").unwrap();
-
-    let src = temp_dir.path().join("src");
-    let logs = temp_dir.path().join("logs").join("daily");
-    std::fs::create_dir_all(&src).unwrap();
-    std::fs::create_dir_all(&logs).unwrap();
-    std::fs::write(src.join("main.rs"), "").unwrap();
-    std::fs::write(logs.join("app.log"), "").unwrap();
-
-    let scanner = DirectoryScanner::with_gitignore(AcceptAllFilter, true);
-    let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
-
-    let logs_root = temp_dir.path().join("logs");
-    assert!(result.dir_stats(&src).is_some());
-    assert!(result.dir_stats(&logs_root).is_none());
-    assert!(result.dir_stats(&logs).is_none());
-    let root_stats = result.dir_stats(temp_dir.path()).unwrap();
-    assert_eq!(root_stats.dirs, vec!["src"]);
-    assert_eq!(root_stats.ignored_empty_dirs, 1);
-    assert!(result.has_no_visible_files(&logs_root));
-    assert!(result.has_no_visible_files(&logs));
-    assert_eq!(result.total_ignored_empty_dirs(), 2);
+    let checker = checker_with_dir_and_depth_limits(1, 5);
+    let report = checker.check_with_report(&result.dir_stats);
+    assert_eq!(report.active_dir_count, 3);
+    assert_eq!(report.omitted_no_file_dir_count, 0);
+    assert_eq!(report.violations.len(), 1);
+    assert_eq!(report.violations[0].actual, 2);
 }
 
 #[test]
@@ -187,6 +112,7 @@ fn directory_with_only_scanner_excluded_files_is_omitted_both_walkers() {
     })
     .unwrap();
     let gen_root = temp_dir.path().join("gen");
+    let checker = checker_with_dir_and_depth_limits(1, 1);
 
     for use_gitignore in [false, true] {
         let scanner = DirectoryScanner::with_gitignore(
@@ -197,15 +123,16 @@ fn directory_with_only_scanner_excluded_files_is_omitted_both_walkers() {
             .scan_with_structure(temp_dir.path(), Some(&config))
             .unwrap();
 
-        assert!(result.dir_stats(&src).is_some());
-        assert!(result.dir_stats(&gen_root).is_none());
-        assert!(result.dir_stats(&gen_nested).is_none());
-        let root_stats = result.dir_stats(temp_dir.path()).unwrap();
-        assert_eq!(root_stats.dirs, vec!["src"]);
-        assert_eq!(root_stats.ignored_empty_dirs, 1);
-        assert!(result.has_no_visible_files(&gen_root));
-        assert!(result.has_no_visible_files(&gen_nested));
-        assert_eq!(result.total_ignored_empty_dirs(), 2);
+        let report = checker.check_with_report(&result.dir_stats);
+        assert!(report.violations.is_empty());
+        assert_eq!(report.active_dir_count, 2); // root + src
+        assert_eq!(report.omitted_no_file_dir_count, 2); // gen + gen/sub
+
+        let exp = checker.explain(
+            &gen_root,
+            DirInventorySource::ConfiguredScan(&result.dir_stats),
+        );
+        assert_eq!(exp.inventory, DirInventory::NoVisibleFiles);
     }
 }
 
@@ -230,16 +157,16 @@ fn directory_with_only_pruned_excluded_subdir_has_no_visible_files() {
         .scan_with_structure(temp_dir.path(), Some(&config))
         .unwrap();
 
-    assert!(result.dir_stats(&wrapper).is_none());
-    assert!(result.has_no_visible_files(&wrapper));
-    assert_eq!(result.dir_stats(temp_dir.path()).unwrap().dirs, vec!["src"]);
-    assert_eq!(
-        result
-            .dir_stats(temp_dir.path())
-            .unwrap()
-            .ignored_empty_dirs,
-        1
+    let checker = checker_with_dir_and_depth_limits(1, 5);
+    let report = checker.check_with_report(&result.dir_stats);
+    assert!(report.violations.is_empty());
+    assert_eq!(report.omitted_no_file_dir_count, 1);
+
+    let exp = checker.explain(
+        &wrapper,
+        DirInventorySource::ConfiguredScan(&result.dir_stats),
     );
+    assert_eq!(exp.inventory, DirInventory::NoVisibleFiles);
 }
 
 #[test]
@@ -255,7 +182,7 @@ fn empty_directories_still_trigger_global_and_rule_directory_policies() {
     std::fs::write(allowed_sub.join("lib.rs"), "").unwrap();
 
     // Deny policies (global deny_dirs, global deny_patterns with `/`, per-rule deny_dirs)
-    // still reject matching empty directories even though they are excluded from max_dirs/max_depth.
+    // still reject matching empty directories even though they are omitted from max_dirs/max_depth.
     let deny_rule = AllowlistRuleBuilder::new("src".to_string())
         .with_deny_dirs(vec!["forbidden".to_string()])
         .build()
@@ -284,8 +211,8 @@ fn empty_directories_still_trigger_global_and_rule_directory_policies() {
             .iter()
             .any(|v| v.path.ends_with("node_modules"))
     );
-    assert!(deny_result.has_no_visible_files(&empty_denied_sub));
-    assert!(deny_result.has_no_visible_files(&empty_global_denied));
+    assert!(deny_result.dir_stats[&empty_denied_sub].files.is_empty());
+    assert!(deny_result.dir_stats[&empty_global_denied].files.is_empty());
 
     // Allow policies (global allow_dirs, per-rule allow_dirs) also reject disallowed empty dirs.
     let allow_rule = AllowlistRuleBuilder::new("src".to_string())
@@ -341,12 +268,12 @@ fn directory_with_only_gitignored_files_still_triggers_deny_dirs_unless_dir_itse
     // avoiding the non-monotonic paradox where adding a gitignored file hides a forbidden dir.
     assert_eq!(result.allowlist_violations.len(), 1);
     assert!(result.allowlist_violations[0].path.ends_with("logs"));
-    assert!(result.has_no_visible_files(&logs));
+    assert!(result.dir_stats[&logs].files.is_empty());
 }
 
 #[cfg(unix)]
 #[test]
-fn symlink_only_directory_is_classified_as_no_visible_files() {
+fn symlink_only_directory_is_recorded_empty_and_omitted_by_checker() {
     use std::os::unix::fs::symlink;
 
     let temp_dir = TempDir::new().unwrap();
@@ -358,56 +285,39 @@ fn symlink_only_directory_is_classified_as_no_visible_files() {
     std::fs::write(&target, "").unwrap();
     symlink(&target, links.join("main_link.rs")).unwrap();
 
+    let checker = checker_with_dir_and_depth_limits(1, 5);
     for use_gitignore in [false, true] {
         let scanner = DirectoryScanner::with_gitignore(AcceptAllFilter, use_gitignore);
         let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
-        assert!(result.has_no_visible_files(&links));
-        assert_eq!(
-            result
-                .dir_stats(temp_dir.path())
-                .unwrap()
-                .ignored_empty_dirs,
-            1
+        assert!(result.dir_stats[&links].files.is_empty());
+        let report = checker.check_with_report(&result.dir_stats);
+        assert!(report.violations.is_empty());
+        assert_eq!(report.omitted_no_file_dir_count, 1);
+
+        let exp = checker.explain(
+            &links,
+            DirInventorySource::ConfiguredScan(&result.dir_stats),
         );
+        assert_eq!(exp.inventory, DirInventory::NoVisibleFiles);
     }
 }
 
 #[test]
-fn scan_result_merge_and_rebase_preserve_active_precedence() {
-    let path = PathBuf::from("pkg");
+fn completely_empty_scan_root_produces_zero_active_dirs_in_checker() {
+    let temp_dir = TempDir::new().unwrap();
+    let sub = temp_dir.path().join("nested").join("empty");
+    std::fs::create_dir_all(&sub).unwrap();
 
-    // Active replaces NoVisibleFiles
-    let mut a = ScanResult::default();
-    a.directories
-        .insert(path.clone(), ScannedDir::NoVisibleFiles);
-    let mut active = ScanResult::default();
-    active
-        .directories
-        .insert(path.clone(), ScannedDir::Active(DirStats::default()));
-    a.merge(active);
-    assert!(a.dir_stats(&path).is_some());
-    assert!(!a.has_no_visible_files(&path));
+    let scanner = DirectoryScanner::new(AcceptAllFilter);
+    let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
-    // NoVisibleFiles does not clobber existing Active
-    let mut clobber = ScanResult::default();
-    clobber
-        .directories
-        .insert(path.clone(), ScannedDir::NoVisibleFiles);
-    a.merge(clobber);
-    assert!(a.dir_stats(&path).is_some());
+    assert_eq!(result.files, Vec::<PathBuf>::new());
+    assert_eq!(result.dir_stats.len(), 3);
 
-    // Rebase collision between `./pkg` and `pkg` also preserves Active
-    let project_paths =
-        ProjectPaths::rooted_with_cwd(PathBuf::from("/repo"), PathBuf::from("/repo"));
-    let mut d = ScanResult::default();
-    d.directories.insert(
-        PathBuf::from("./pkg"),
-        ScannedDir::Active(DirStats::default()),
-    );
-    d.directories
-        .insert(PathBuf::from("pkg"), ScannedDir::NoVisibleFiles);
-    d.rebase_logical_paths(&project_paths);
-    assert!(d.dir_stats(&path).is_some());
-    assert_eq!(d.total_ignored_empty_dirs(), 0);
+    let checker = checker_with_dir_and_depth_limits(1, 1);
+    let report = checker.check_with_report(&result.dir_stats);
+    assert!(report.violations.is_empty());
+    assert_eq!(report.active_dir_count, 0);
+    assert_eq!(report.omitted_no_file_dir_count, 3);
 }

@@ -304,7 +304,10 @@ fn explain_empty_directory_reports_no_visible_files_basis() {
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "Counts:  skipped - no visible files in directory subtree",
+            "Counts:  omitted - no visible files in directory subtree",
+        ))
+        .stdout(predicate::str::contains(
+            "directory allow/deny policies still apply",
         ))
         .stdout(predicate::str::contains("add .gitkeep to include"));
 
@@ -321,7 +324,7 @@ fn explain_empty_directory_reports_no_visible_files_basis() {
 }
 
 #[test]
-fn explain_gitignored_only_directory_reports_no_visible_files_and_tallies_on_parent() {
+fn explain_gitignored_only_directory_reports_no_visible_files_and_lists_names_on_parent() {
     let fixture = TestFixture::new();
     fixture.create_config(
         r#"
@@ -346,7 +349,7 @@ max_dirs = 5
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "Counts:  skipped - no visible files in directory subtree",
+            "Counts:  omitted - no visible files in directory subtree",
         ));
 
     let logs_json_out = sloc_guard!()
@@ -360,7 +363,7 @@ max_dirs = 5
     let logs_json: serde_json::Value = serde_json::from_slice(&logs_json_out).unwrap();
     assert_eq!(logs_json["inventory"]["basis"], "no_visible_files");
 
-    // Parent src tallies both empty_dir and gitignored-only logs in ignored_empty_dirs.
+    // Parent src reports raw_dir_count = 3, effective_dir_count = 1, and lists both omitted children.
     let src_json_out = sloc_guard!()
         .current_dir(fixture.path())
         .args(["explain", "src", "--format", "json"])
@@ -370,12 +373,16 @@ max_dirs = 5
         .stdout
         .clone();
     let src_json: serde_json::Value = serde_json::from_slice(&src_json_out).unwrap();
-    assert_eq!(src_json["inventory"]["counts"]["raw_dir_count"], 1);
-    assert_eq!(src_json["inventory"]["ignored_empty_dirs"], 2);
+    assert_eq!(src_json["inventory"]["counts"]["raw_dir_count"], 3);
+    assert_eq!(src_json["inventory"]["counts"]["effective_dir_count"], 1);
+    assert_eq!(
+        src_json["inventory"]["omitted_no_file_dirs"],
+        serde_json::json!(["empty_dir", "logs"])
+    );
 }
 
 #[test]
-fn explain_parent_directory_surfaces_ignored_empty_subdirs() {
+fn explain_parent_directory_surfaces_omitted_no_file_subdirs() {
     let fixture = TestFixture::new();
     fixture.create_config(CONFIG_WITH_STRUCTURE_RULES);
     fixture.create_rust_file("src/active/lib.rs", 1);
@@ -388,9 +395,12 @@ fn explain_parent_directory_surfaces_ignored_empty_subdirs() {
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "dirs=1 raw -> 1 effective (2 empty dirs ignored)",
+            "dirs=3 raw -> 1 effective (2 with no visible files omitted)",
         ))
-        .stdout(predicate::str::contains("empty-dir pruning"));
+        .stdout(predicate::str::contains(
+            "Omitted (no visible files): empty1/, empty2/",
+        ))
+        .stdout(predicate::str::contains("no-visible-file dir pruning"));
 
     let output = sloc_guard!()
         .current_dir(fixture.path())
@@ -402,12 +412,16 @@ fn explain_parent_directory_surfaces_ignored_empty_subdirs() {
         .clone();
     let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(json["inventory"]["basis"], "configured_scan");
-    assert_eq!(json["inventory"]["counts"]["raw_dir_count"], 1);
-    assert_eq!(json["inventory"]["ignored_empty_dirs"], 2);
+    assert_eq!(json["inventory"]["counts"]["raw_dir_count"], 3);
+    assert_eq!(json["inventory"]["counts"]["effective_dir_count"], 1);
+    assert_eq!(
+        json["inventory"]["omitted_no_file_dirs"],
+        serde_json::json!(["empty1", "empty2"])
+    );
 }
 
 #[test]
-fn explain_directory_with_global_deny_policy_only_does_not_claim_unconfigured() {
+fn explain_directory_with_global_deny_policy_only_supports_text_and_json() {
     let fixture = TestFixture::new();
     fixture.create_config(
         r#"
@@ -428,6 +442,19 @@ deny_dirs = ["tmp"]
             "Global [structure] allow/deny policies are active",
         ))
         .stdout(predicate::str::contains("No structure rules configured.").not());
+
+    let json_out = sloc_guard!()
+        .current_dir(fixture.path())
+        .args(["explain", "src", "--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json: serde_json::Value = serde_json::from_slice(&json_out).unwrap();
+    assert_eq!(json["path"], "src");
+    assert_eq!(json["configured"], false);
+    assert_eq!(json["global_policies_active"], true);
 }
 
 #[test]

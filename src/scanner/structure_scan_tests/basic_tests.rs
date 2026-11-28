@@ -17,8 +17,8 @@ fn scan_with_structure_collects_files_and_stats() {
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
     assert_eq!(result.files.len(), 2);
-    assert!(result.dir_stats(&src_dir).is_some());
-    assert_eq!(result.dir_stats(&src_dir).unwrap().files.len(), 2);
+    assert!(result.dir_stats.contains_key(&src_dir));
+    assert_eq!(result.dir_stats[&src_dir].files.len(), 2);
 }
 
 #[test]
@@ -35,7 +35,7 @@ fn scan_with_structure_counts_subdirectories() {
     let scanner = DirectoryScanner::new(AcceptAllFilter);
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
-    assert_eq!(result.dir_stats(&src_dir).unwrap().dirs.len(), 2);
+    assert_eq!(result.dir_stats[&src_dir].dirs.len(), 2);
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn scan_with_structure_tracks_depth() {
     let scanner = DirectoryScanner::new(AcceptAllFilter);
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
-    assert_eq!(result.dir_stats(&deep).unwrap().depth, 3);
+    assert_eq!(result.dir_stats[&deep].depth, 3);
 }
 
 #[test]
@@ -74,27 +74,27 @@ fn scan_with_structure_respects_scanner_exclude() {
     assert_eq!(result.files.len(), 1);
     assert!(
         result
-            .dir_stats(temp_dir.path())
+            .dir_stats
+            .get(temp_dir.path())
             .is_none_or(|s| s.dirs.len() <= 1)
     );
 }
 
 #[test]
 fn scan_with_structure_records_raw_child_inventory() {
-    // The scanner is rule-agnostic: it records every child by name, and the
-    // structure checker applies count_exclude at check time.
+    // The scanner is rule-agnostic: it records every scanned child by name, and the
+    // structure checker applies no-visible-file pruning and count_exclude at check time.
     let temp_dir = TempDir::new().unwrap();
     let src_dir = temp_dir.path().join("src");
     let sub_dir = src_dir.join("sub");
     std::fs::create_dir_all(&sub_dir).unwrap();
     std::fs::write(src_dir.join("main.rs"), "").unwrap();
     std::fs::write(src_dir.join("generated.txt"), "").unwrap();
-    std::fs::write(sub_dir.join("mod.rs"), "").unwrap();
 
     let scanner = DirectoryScanner::new(AcceptAllFilter);
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
-    let src_stats = result.dir_stats(&src_dir).unwrap();
+    let src_stats = &result.dir_stats[&src_dir];
     let mut file_names = src_stats.files.clone();
     file_names.sort_unstable();
     assert_eq!(file_names, vec!["generated.txt", "main.rs"]);
@@ -153,7 +153,7 @@ fn scan_with_structure_no_violation_for_matching_files() {
 }
 
 #[test]
-fn scan_with_structure_empty_directory_is_ignored() {
+fn scan_with_structure_empty_directory_is_recorded_in_raw_inventory() {
     let temp_dir = TempDir::new().unwrap();
     let empty_dir = temp_dir.path().join("empty");
     std::fs::create_dir(&empty_dir).unwrap();
@@ -161,8 +161,8 @@ fn scan_with_structure_empty_directory_is_ignored() {
     let scanner = DirectoryScanner::new(AcceptAllFilter);
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
-    assert!(result.dir_stats(&empty_dir).is_none());
-    assert!(result.has_no_visible_files(&empty_dir));
+    assert!(result.dir_stats.contains_key(&empty_dir));
+    assert!(result.dir_stats[&empty_dir].files.is_empty());
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn scan_with_structure_filter_excludes_files() {
     assert_eq!(result.files.len(), 1);
     assert!(result.files[0].ends_with("main.rs"));
     // But dir_stats still records both files (filter doesn't affect the inventory)
-    assert_eq!(result.dir_stats(&src_dir).unwrap().files.len(), 2);
+    assert_eq!(result.dir_stats[&src_dir].files.len(), 2);
 }
 
 #[test]
@@ -191,8 +191,8 @@ fn scan_with_structure_depth_zero_at_root() {
     let scanner = DirectoryScanner::new(AcceptAllFilter);
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
-    assert!(result.dir_stats(temp_dir.path()).is_some());
-    assert_eq!(result.dir_stats(temp_dir.path()).unwrap().depth, 0);
+    assert!(result.dir_stats.contains_key(temp_dir.path()));
+    assert_eq!(result.dir_stats[temp_dir.path()].depth, 0);
 }
 
 #[test]
@@ -205,13 +205,11 @@ fn scan_with_structure_multiple_dirs_at_same_level() {
     std::fs::create_dir(&dir2).unwrap();
     std::fs::create_dir(&dir3).unwrap();
     std::fs::write(dir1.join("a.rs"), "").unwrap();
-    std::fs::write(dir2.join("b.rs"), "").unwrap();
-    std::fs::write(dir3.join("c.rs"), "").unwrap();
 
     let scanner = DirectoryScanner::new(AcceptAllFilter);
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
-    assert_eq!(result.dir_stats(temp_dir.path()).unwrap().dirs.len(), 3);
+    assert_eq!(result.dir_stats[temp_dir.path()].dirs.len(), 3);
 }
 
 #[test]
@@ -224,7 +222,7 @@ fn scan_with_structure_handles_files_at_root() {
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
     assert_eq!(result.files.len(), 2);
-    assert_eq!(result.dir_stats(temp_dir.path()).unwrap().files.len(), 2);
+    assert_eq!(result.dir_stats[temp_dir.path()].files.len(), 2);
 }
 
 #[test]
@@ -242,8 +240,8 @@ fn scan_all_with_structure_merges_results() {
     let result = scanner.scan_all_with_structure(&paths, None).unwrap();
 
     assert_eq!(result.files.len(), 2);
-    assert!(result.dir_stats(temp_dir1.path()).is_some());
-    assert!(result.dir_stats(temp_dir2.path()).is_some());
+    assert!(result.dir_stats.contains_key(temp_dir1.path()));
+    assert!(result.dir_stats.contains_key(temp_dir2.path()));
 }
 
 #[test]
@@ -256,7 +254,7 @@ fn scan_with_structure_nested_directory_depth() {
     let scanner = DirectoryScanner::new(AcceptAllFilter);
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
-    let deep_stats = result.dir_stats(&deep);
+    let deep_stats = result.dir_stats.get(&deep);
     assert!(deep_stats.is_some());
     assert_eq!(deep_stats.unwrap().depth, 4);
 }
@@ -283,7 +281,7 @@ fn count_excluded_file_is_exempt_from_quota_but_not_from_policy() {
 
     // Both files in file list and in the raw inventory
     assert_eq!(result.files.len(), 2);
-    assert_eq!(result.dir_stats(&src_dir).unwrap().files.len(), 2);
+    assert_eq!(result.dir_stats[&src_dir].files.len(), 2);
     // The denied file is reported even though count_exclude drops it from counts
     assert_eq!(result.allowlist_violations.len(), 1);
     assert!(result.allowlist_violations[0].path.ends_with("test.gen"));
@@ -294,7 +292,7 @@ fn count_excluded_file_is_exempt_from_quota_but_not_from_policy() {
         ..Default::default()
     };
     let checker = crate::checker::StructureChecker::new(&structure_config).unwrap();
-    let violations = checker.check(result.active_dirs());
+    let violations = checker.check(&result.dir_stats);
     assert!(violations.is_empty());
 }
 

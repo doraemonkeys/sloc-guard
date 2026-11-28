@@ -9,6 +9,7 @@
 
 mod builder;
 mod compiled_rules;
+mod tree;
 mod validation;
 pub mod violation;
 
@@ -30,7 +31,20 @@ use builder::{build_rules, build_sibling_rules};
 use compiled_rules::{
     CompiledCountExclude, CompiledSiblingRule, CompiledStructureRule, StructureLimits,
 };
+use tree::{StructureTree, parent_normalized};
 use validation::{validate_allow_deny_mutual_exclusion, validate_limits, validate_sibling_rules};
+
+/// Result of evaluating directory structure limits against a raw scanned tree.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StructureCheckReport {
+    /// Structure limit violations (`FileCount`, `DirCount`, `MaxDepth`).
+    pub violations: Vec<StructureViolation>,
+    /// Number of directories whose subtrees contain at least one visible regular file.
+    pub active_dir_count: usize,
+    /// Number of scanned directory paths with no visible files omitted from
+    /// applicable finite `max_dirs` or `max_depth` limits.
+    pub omitted_no_file_dir_count: usize,
+}
 
 /// Checker for directory structure limits.
 pub struct StructureChecker {
@@ -91,17 +105,19 @@ impl StructureChecker {
             || !self.rules.is_empty()
     }
 
-    /// Returns `true` if any finite `max_dirs` or `max_depth` limit is configured
-    /// globally or in a rule (the directory limits affected by empty-directory pruning).
-    #[must_use]
-    pub fn has_dir_or_depth_limits(&self) -> bool {
-        let is_finite_limit = |limit: Option<i64>| limit.is_some_and(|v| v != UNLIMITED);
-        is_finite_limit(self.max_dirs)
-            || is_finite_limit(self.max_depth)
-            || self
-                .rules
-                .iter()
-                .any(|rule| is_finite_limit(rule.max_dirs) || is_finite_limit(rule.max_depth))
+    const fn has_finite_limit(limit: Option<i64>) -> bool {
+        matches!(limit, Some(v) if v != UNLIMITED)
+    }
+
+    fn is_omitted_dir_affected_by_limits(&self, norm_path: &Path, path: &Path) -> bool {
+        let self_limits = self.resolve_limits(path);
+        if Self::has_finite_limit(self_limits.max_dirs)
+            || Self::has_finite_limit(self_limits.max_depth)
+        {
+            return true;
+        }
+        parent_normalized(norm_path)
+            .is_some_and(|parent| Self::has_finite_limit(self.resolve_limits(parent).max_dirs))
     }
 
     /// Get limits for a directory path.
@@ -161,134 +177,173 @@ impl StructureChecker {
 
     /// Check directory stats against limits and return violations.
     ///
-    /// Accepts any iterator of `(&PathBuf, &DirStats)` pairs (such as
-    /// `&HashMap<PathBuf, DirStats>` or `scan_result.active_dirs()`) so callers
-    /// avoid cloning or allocating intermediate maps. Effective file/dir counts
-    /// are derived from each directory's child inventory by applying the union
-    /// of global and winning-rule `count_exclude` patterns, then compared
-    /// against applicable limits. Limits of `-1` (UNLIMITED) are skipped.
+    /// Subtrees containing no visible regular files are omitted from directory
+    /// limits (`max_dirs`, `max_depth`, and `max_files`). Effective file/dir
+    /// counts for active directories are derived from each directory's raw child
+    /// inventory by omitting no-visible-file subdirectories and applying the
+    /// union of global and winning-rule `count_exclude` patterns. Limits of
+    /// `-1` (UNLIMITED) are skipped.
     #[must_use]
+    pub fn check(&self, dir_stats: &HashMap<PathBuf, DirStats>) -> Vec<StructureViolation> {
+        self.check_with_report(dir_stats).violations
+    }
+
+    /// Check directory stats against limits and return violations together with
+    /// active/omitted directory summary counts.
+    #[must_use]
+    pub fn check_with_report(
+        &self,
+        dir_stats: &HashMap<PathBuf, DirStats>,
+    ) -> StructureCheckReport {
+        let tree = StructureTree::analyze(dir_stats);
+        let mut violations = Vec::new();
+
+        for (norm_path, path, stats) in tree.populated_entries() {
+            let limits = self.resolve_limits(path);
+            let (populated_dirs, _) = tree.partition_child_dirs(norm_path, &stats.dirs);
+            let (file_count, dir_count) = self.effective_counts_for(
+                path,
+                &stats.files,
+                &populated_dirs,
+                limits.count_exclude,
+            );
+            Self::check_directory_limits(
+                path,
+                file_count,
+                dir_count,
+                stats.depth,
+                limits,
+                &mut violations,
+            );
+        }
+
+        let omitted_no_file_dir_count = tree
+            .unpopulated_entries()
+            .filter(|&(norm_path, path)| self.is_omitted_dir_affected_by_limits(norm_path, path))
+            .count();
+
+        // Sort by path for consistent output
+        violations.sort_by(|a, b| a.path.cmp(&b.path));
+        StructureCheckReport {
+            violations,
+            active_dir_count: tree.active_dir_count(),
+            omitted_no_file_dir_count,
+        }
+    }
+
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         clippy::cast_precision_loss
     )] // Limits are validated to be non-negative (if not UNLIMITED), so casting is safe.
-    pub fn check<'a>(
-        &self,
-        entries: impl IntoIterator<Item = (&'a PathBuf, &'a DirStats)>,
-    ) -> Vec<StructureViolation> {
-        let mut violations = Vec::new();
+    fn check_directory_limits(
+        path: &Path,
+        file_count: usize,
+        dir_count: usize,
+        depth: usize,
+        limits: StructureLimits<'_>,
+        violations: &mut Vec<StructureViolation>,
+    ) {
+        // Check file count (skip if unlimited)
+        if let Some(limit) = limits.max_files
+            && limit != UNLIMITED
+        {
+            let limit_usize = limit as usize;
+            // Warn threshold fallback: absolute → percentage → global → default 0.8
+            let warn_limit = Self::calculate_warn_limit(
+                limit,
+                limits.warn_files_at,
+                limits.warn_files_threshold,
+                limits.warn_threshold,
+                DEFAULT_WARN_THRESHOLD,
+            );
 
-        for (path, stats) in entries {
-            let limits = self.resolve_limits(path);
-            let (file_count, dir_count) =
-                self.effective_counts_for(path, stats, limits.count_exclude);
-
-            // Check file count (skip if unlimited)
-            if let Some(limit) = limits.max_files
-                && limit != UNLIMITED
-            {
-                let limit_usize = limit as usize;
-                // Warn threshold fallback: absolute → percentage → global → default 0.8
-                let warn_limit = Self::calculate_warn_limit(
-                    limit,
-                    limits.warn_files_at,
-                    limits.warn_files_threshold,
-                    limits.warn_threshold,
-                    DEFAULT_WARN_THRESHOLD,
-                );
-
-                if file_count > limit_usize {
-                    violations.push(StructureViolation::new(
-                        path.clone(),
-                        ViolationType::FileCount,
-                        file_count,
-                        limit_usize,
-                        limits.override_reason.clone(),
-                    ));
-                } else if file_count > warn_limit {
-                    violations.push(StructureViolation::warning(
-                        path.clone(),
-                        ViolationType::FileCount,
-                        file_count,
-                        limit_usize,
-                        limits.override_reason.clone(),
-                    ));
-                }
-            }
-
-            // Check directory count (skip if unlimited)
-            if let Some(limit) = limits.max_dirs
-                && limit != UNLIMITED
-            {
-                let limit_usize = limit as usize;
-                // Warn threshold fallback: absolute → percentage → global → default 0.8
-                let warn_limit = Self::calculate_warn_limit(
-                    limit,
-                    limits.warn_dirs_at,
-                    limits.warn_dirs_threshold,
-                    limits.warn_threshold,
-                    DEFAULT_WARN_THRESHOLD,
-                );
-
-                if dir_count > limit_usize {
-                    violations.push(StructureViolation::new(
-                        path.clone(),
-                        ViolationType::DirCount,
-                        dir_count,
-                        limit_usize,
-                        limits.override_reason.clone(),
-                    ));
-                } else if dir_count > warn_limit {
-                    violations.push(StructureViolation::warning(
-                        path.clone(),
-                        ViolationType::DirCount,
-                        dir_count,
-                        limit_usize,
-                        limits.override_reason.clone(),
-                    ));
-                }
-            }
-
-            // Check depth (skip if unlimited)
-            // Note: depth uses global warn_threshold only (no granular threshold)
-            if let Some(limit) = limits.max_depth
-                && limit != UNLIMITED
-            {
-                let limit_usize = limit as usize;
-                let warn_limit = limits.warn_threshold.unwrap_or(DEFAULT_WARN_THRESHOLD);
-                let warn_limit = ((limit as f64) * warn_limit).ceil() as usize;
-
-                // Calculate effective depth: relative to base if relative_depth is set
-                let effective_depth = if limits.relative_depth {
-                    stats.depth.saturating_sub(limits.base_depth)
-                } else {
-                    stats.depth
-                };
-
-                if effective_depth > limit_usize {
-                    violations.push(StructureViolation::new(
-                        path.clone(),
-                        ViolationType::MaxDepth,
-                        effective_depth,
-                        limit_usize,
-                        limits.override_reason,
-                    ));
-                } else if effective_depth > warn_limit {
-                    violations.push(StructureViolation::warning(
-                        path.clone(),
-                        ViolationType::MaxDepth,
-                        effective_depth,
-                        limit_usize,
-                        limits.override_reason,
-                    ));
-                }
+            if file_count > limit_usize {
+                violations.push(StructureViolation::new(
+                    path.to_path_buf(),
+                    ViolationType::FileCount,
+                    file_count,
+                    limit_usize,
+                    limits.override_reason.clone(),
+                ));
+            } else if file_count > warn_limit {
+                violations.push(StructureViolation::warning(
+                    path.to_path_buf(),
+                    ViolationType::FileCount,
+                    file_count,
+                    limit_usize,
+                    limits.override_reason.clone(),
+                ));
             }
         }
 
-        // Sort by path for consistent output
-        violations.sort_by(|a, b| a.path.cmp(&b.path));
-        violations
+        // Check directory count (skip if unlimited)
+        if let Some(limit) = limits.max_dirs
+            && limit != UNLIMITED
+        {
+            let limit_usize = limit as usize;
+            // Warn threshold fallback: absolute → percentage → global → default 0.8
+            let warn_limit = Self::calculate_warn_limit(
+                limit,
+                limits.warn_dirs_at,
+                limits.warn_dirs_threshold,
+                limits.warn_threshold,
+                DEFAULT_WARN_THRESHOLD,
+            );
+
+            if dir_count > limit_usize {
+                violations.push(StructureViolation::new(
+                    path.to_path_buf(),
+                    ViolationType::DirCount,
+                    dir_count,
+                    limit_usize,
+                    limits.override_reason.clone(),
+                ));
+            } else if dir_count > warn_limit {
+                violations.push(StructureViolation::warning(
+                    path.to_path_buf(),
+                    ViolationType::DirCount,
+                    dir_count,
+                    limit_usize,
+                    limits.override_reason.clone(),
+                ));
+            }
+        }
+
+        // Check depth (skip if unlimited)
+        // Note: depth uses global warn_threshold only (no granular threshold)
+        if let Some(limit) = limits.max_depth
+            && limit != UNLIMITED
+        {
+            let limit_usize = limit as usize;
+            let warn_limit = limits.warn_threshold.unwrap_or(DEFAULT_WARN_THRESHOLD);
+            let warn_limit = ((limit as f64) * warn_limit).ceil() as usize;
+
+            // Calculate effective depth: relative to base if relative_depth is set
+            let effective_depth = if limits.relative_depth {
+                depth.saturating_sub(limits.base_depth)
+            } else {
+                depth
+            };
+
+            if effective_depth > limit_usize {
+                violations.push(StructureViolation::new(
+                    path.to_path_buf(),
+                    ViolationType::MaxDepth,
+                    effective_depth,
+                    limit_usize,
+                    limits.override_reason,
+                ));
+            } else if effective_depth > warn_limit {
+                violations.push(StructureViolation::warning(
+                    path.to_path_buf(),
+                    ViolationType::MaxDepth,
+                    effective_depth,
+                    limit_usize,
+                    limits.override_reason,
+                ));
+            }
+        }
     }
 
     /// Derive effective counts under the union of the global and (when a rule
@@ -298,12 +353,20 @@ impl StructureChecker {
     fn effective_counts_for(
         &self,
         path: &Path,
-        stats: &DirStats,
+        files: &[OsString],
+        populated_dirs: &[&OsString],
         rule_exclude: Option<&CompiledCountExclude>,
     ) -> (usize, usize) {
         rule_exclude.map_or_else(
-            || effective_counts(path, stats, &[&self.count_exclude]),
-            |rule_exclude| effective_counts(path, stats, &[&self.count_exclude, rule_exclude]),
+            || effective_counts(path, files, populated_dirs, &[&self.count_exclude]),
+            |rule_exclude| {
+                effective_counts(
+                    path,
+                    files,
+                    populated_dirs,
+                    &[&self.count_exclude, rule_exclude],
+                )
+            },
         )
     }
 
@@ -632,28 +695,43 @@ impl StructureChecker {
 
         let mut count_exclude = self.build_count_exclude_entries(last_matching_rule_idx);
         let inventory = match inventory {
-            DirInventorySource::ConfiguredScan(stats) => {
-                Self::record_count_exclude_hits(
-                    path,
-                    stats,
-                    &self.count_exclude,
-                    limits.count_exclude,
-                    &mut count_exclude,
-                );
-                let (effective_file_count, effective_dir_count) =
-                    self.effective_counts_for(path, stats, limits.count_exclude);
-                DirInventory::ConfiguredScan {
-                    counts: StructureCounts {
-                        raw_file_count: stats.files.len(),
-                        raw_dir_count: stats.dirs.len(),
-                        effective_file_count,
-                        effective_dir_count,
-                    },
-                    ignored_empty_dirs: stats.ignored_empty_dirs,
+            DirInventorySource::ConfiguredScan(dir_stats) => {
+                let tree = StructureTree::analyze(dir_stats);
+                if let Some((_, stats)) = tree.entry(path) {
+                    if tree.is_populated(&normalized) {
+                        let (populated_dirs, omitted_no_file_dirs) =
+                            tree.partition_child_dirs(&normalized, &stats.dirs);
+                        Self::record_count_exclude_hits(
+                            path,
+                            &stats.files,
+                            &populated_dirs,
+                            &self.count_exclude,
+                            limits.count_exclude,
+                            &mut count_exclude,
+                        );
+                        let (effective_file_count, effective_dir_count) = self
+                            .effective_counts_for(
+                                path,
+                                &stats.files,
+                                &populated_dirs,
+                                limits.count_exclude,
+                            );
+                        DirInventory::ConfiguredScan {
+                            counts: StructureCounts {
+                                raw_file_count: stats.files.len(),
+                                raw_dir_count: stats.dirs.len(),
+                                effective_file_count,
+                                effective_dir_count,
+                            },
+                            omitted_no_file_dirs,
+                        }
+                    } else {
+                        DirInventory::NoVisibleFiles
+                    }
+                } else {
+                    DirInventory::ExcludedFromScan
                 }
             }
-            DirInventorySource::NoVisibleFiles => DirInventory::NoVisibleFiles,
-            DirInventorySource::ExcludedFromScan => DirInventory::ExcludedFromScan,
             DirInventorySource::NotScanned => DirInventory::NotScanned,
         };
 
@@ -711,9 +789,13 @@ impl StructureChecker {
     ///
     /// `entries` is laid out global-first (see `build_count_exclude_entries`),
     /// so rule-pattern indices are offset by the global pattern count.
+    /// Directory hits are evaluated on populated child directories only
+    /// (children already omitted for having no visible files are reported
+    /// separately so counts never double-subtract).
     fn record_count_exclude_hits(
         dir_path: &Path,
-        inventory: &DirStats,
+        files: &[OsString],
+        populated_dirs: &[&OsString],
         global: &CompiledCountExclude,
         rule: Option<&CompiledCountExclude>,
         entries: &mut [CountExcludePattern],
@@ -724,29 +806,31 @@ impl StructureChecker {
             entry.hits = Some(CountExcludeHits::default());
         }
         let global_len = global.patterns().len();
-        let mut record = |names: &[OsString], is_dir: bool| {
-            for name in names {
-                let child = dir_path.join(name);
-                let display = name.to_string_lossy().into_owned();
-                let global_hits = global.matching_pattern_indices(&child).into_iter();
-                let rule_hits = rule
-                    .map_or_default(|rule| rule.matching_pattern_indices(&child))
-                    .into_iter()
-                    .map(|index| global_len + index);
-                for index in global_hits.chain(rule_hits) {
-                    let Some(hits) = entries[index].hits.as_mut() else {
-                        continue;
-                    };
-                    if is_dir {
-                        hits.dirs.push(display.clone());
-                    } else {
-                        hits.files.push(display.clone());
-                    }
+        let mut record_one = |name: &OsString, is_dir: bool| {
+            let child = dir_path.join(name);
+            let display = name.to_string_lossy().into_owned();
+            let global_hits = global.matching_pattern_indices(&child).into_iter();
+            let rule_hits = rule
+                .map_or_default(|rule| rule.matching_pattern_indices(&child))
+                .into_iter()
+                .map(|index| global_len + index);
+            for index in global_hits.chain(rule_hits) {
+                let Some(hits) = entries[index].hits.as_mut() else {
+                    continue;
+                };
+                if is_dir {
+                    hits.dirs.push(display.clone());
+                } else {
+                    hits.files.push(display.clone());
                 }
             }
         };
-        record(&inventory.files, false);
-        record(&inventory.dirs, true);
+        for name in files {
+            record_one(name, false);
+        }
+        for name in populated_dirs {
+            record_one(name, true);
+        }
 
         // Inventory order is not guaranteed; sort for deterministic output.
         for entry in entries {
@@ -758,32 +842,35 @@ impl StructureChecker {
     }
 }
 
-/// Derive effective child counts from a directory's raw inventory by dropping
-/// children matched by any of the count-exclusion matchers (their union).
+/// Derive effective child counts from visible files and populated child
+/// directories by dropping entries matched by any of the count-exclusion
+/// matchers (their union).
 ///
 /// Children are matched as `dir_path/name` so the logical namespace follows
 /// the `dir_stats` keys, which are configuration-root-relative after
 /// `ScanResult::rebase_logical_paths`.
 fn effective_counts(
     dir_path: &Path,
-    stats: &DirStats,
+    files: &[OsString],
+    populated_dirs: &[&OsString],
     excludes: &[&CompiledCountExclude],
 ) -> (usize, usize) {
     if excludes.iter().all(|exclude| exclude.is_empty()) {
-        return (stats.files.len(), stats.dirs.len());
+        return (files.len(), populated_dirs.len());
     }
 
-    let count_included = |names: &[OsString]| {
-        names
-            .iter()
-            .filter(|name| {
-                let child = dir_path.join(name);
-                !excludes.iter().any(|exclude| exclude.matches(&child))
-            })
-            .count()
+    let is_included = |name: &OsString| {
+        let child = dir_path.join(name);
+        !excludes.iter().any(|exclude| exclude.matches(&child))
     };
 
-    (count_included(&stats.files), count_included(&stats.dirs))
+    let file_count = files.iter().filter(|name| is_included(name)).count();
+    let dir_count = populated_dirs
+        .iter()
+        .filter(|name| is_included(name))
+        .count();
+
+    (file_count, dir_count)
 }
 
 #[cfg(test)]

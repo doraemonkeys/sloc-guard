@@ -28,7 +28,7 @@ fn check_over_file_limit_returns_violation() {
 fn check_over_dir_limit_returns_violation() {
     let checker = StructureChecker::new(&config_with_dir_limit(3)).unwrap();
     let mut stats = HashMap::new();
-    stats.insert(PathBuf::from("src"), dir_stats(5, 5, 0));
+    insert_populated_dir(&mut stats, "src", 5, 5, 0);
 
     let violations = checker.check(&stats);
 
@@ -48,7 +48,7 @@ fn check_both_limits_exceeded_returns_both_violations() {
     };
     let checker = StructureChecker::new(&config).unwrap();
     let mut stats = HashMap::new();
-    stats.insert(PathBuf::from("src"), dir_stats(10, 5, 0));
+    insert_populated_dir(&mut stats, "src", 10, 5, 0);
 
     let violations = checker.check(&stats);
 
@@ -90,13 +90,7 @@ fn rule_inherits_unset_limit_from_global() {
     };
     let checker = StructureChecker::new(&config).unwrap();
     let mut stats = HashMap::new();
-    stats.insert(
-        PathBuf::from("src/generated/protos"),
-        dir_stats(
-            50, 5, // Exceeds inherited limit of 3
-            0,
-        ),
-    );
+    insert_populated_dir(&mut stats, "src/generated/protos", 50, 5, 0);
 
     let violations = checker.check(&stats);
 
@@ -215,13 +209,7 @@ fn warn_threshold_dir_count() {
     };
     let checker = StructureChecker::new(&config).unwrap();
     let mut stats = HashMap::new();
-    stats.insert(
-        PathBuf::from("src"),
-        dir_stats(
-            0, 9, // Above 8 (warn), below 10 (limit)
-            0,
-        ),
-    );
+    insert_populated_dir(&mut stats, "src", 0, 9, 0);
 
     let violations = checker.check(&stats);
 
@@ -241,13 +229,7 @@ fn warn_threshold_dir_count_does_not_warn_at_threshold_boundary() {
     };
     let checker = StructureChecker::new(&config).unwrap();
     let mut stats = HashMap::new();
-    stats.insert(
-        PathBuf::from("src"),
-        dir_stats(
-            0, 8, // Exactly at warn threshold
-            0,
-        ),
-    );
+    insert_populated_dir(&mut stats, "src", 0, 8, 0);
 
     let violations = checker.check(&stats);
     assert!(violations.is_empty());
@@ -370,14 +352,7 @@ fn rule_can_set_unlimited_to_override_global() {
     };
     let checker = StructureChecker::new(&config).unwrap();
     let mut stats = HashMap::new();
-    stats.insert(
-        PathBuf::from("src/generated/protos"),
-        dir_stats(
-            500, // Would exceed global limit but unlimited by rule
-            5,   // Exceeds inherited limit of 2
-            0,
-        ),
-    );
+    insert_populated_dir(&mut stats, "src/generated/protos", 500, 5, 0);
 
     let violations = checker.check(&stats);
 
@@ -533,13 +508,7 @@ fn warn_dirs_at_absolute_takes_precedence() {
     };
     let checker = StructureChecker::new(&config).unwrap();
     let mut stats = HashMap::new();
-    stats.insert(
-        PathBuf::from("src"),
-        dir_stats(
-            0, 7, // Above 6 (absolute), below 9 (percentage)
-            0,
-        ),
-    );
+    insert_populated_dir(&mut stats, "src", 0, 7, 0);
 
     let violations = checker.check(&stats);
 
@@ -584,13 +553,7 @@ fn warn_dirs_threshold_overrides_global() {
     };
     let checker = StructureChecker::new(&config).unwrap();
     let mut stats = HashMap::new();
-    stats.insert(
-        PathBuf::from("src"),
-        dir_stats(
-            0, 6, // Above 5 (per-metric), below 9 (global)
-            0,
-        ),
-    );
+    insert_populated_dir(&mut stats, "src", 0, 6, 0);
 
     let violations = checker.check(&stats);
 

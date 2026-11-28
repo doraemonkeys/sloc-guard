@@ -589,12 +589,15 @@ pub struct StructureConfig {
 
     /// Global default limit for subdirectories per directory.
     /// Use `-1` for unlimited (no check), `0` for prohibited, `>0` for limit.
+    /// Subdirectories whose subtrees contain no visible regular files are omitted
+    /// (add `.gitkeep` to keep an intentional empty directory counted).
     #[serde(default)]
     pub max_dirs: Option<i64>,
 
     /// Global default limit for maximum directory nesting depth.
     /// Depth 0 = scan root, depth 1 = direct subdirectories.
     /// Use `-1` for unlimited (no check), `>0` for limit.
+    /// Directories whose subtrees contain no visible regular files are omitted.
     #[serde(default)]
     pub max_depth: Option<i64>,
 

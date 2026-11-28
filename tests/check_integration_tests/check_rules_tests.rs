@@ -169,13 +169,15 @@ count_exclude = [".gitkeep"]
 }
 
 #[test]
-fn check_all_empty_dirs_passes_silently_for_max_dirs_and_max_depth() {
+fn check_all_empty_dirs_emits_zero_active_notice_in_text_mode_only() {
     let fixture = TestFixture::new();
     fixture.create_dir("tmp/a");
     fixture.create_dir("tmp/b");
     fixture.create_dir("tmp/c/d/e");
 
-    // Empty directories do not count toward --max-dirs or --max-depth and stay silent without -v.
+    // Empty directories do not count toward --max-dirs or --max-depth; when the entire
+    // scanned target has zero visible files, text mode emits a concise stderr notice
+    // so users do not wonder whether the limit flags took effect.
     sloc_guard!()
         .current_dir(fixture.path())
         .args([
@@ -190,10 +192,12 @@ fn check_all_empty_dirs_passes_silently_for_max_dirs_and_max_depth() {
         ])
         .assert()
         .success()
-        .stderr(predicate::str::contains("Ignored").not())
-        .stderr(predicate::str::contains("empty").not());
+        .stderr(predicate::str::contains(
+            "No visible files found; skipped 6 directory paths for directory limits.",
+        ))
+        .stderr(predicate::str::contains("Add .gitkeep"));
 
-    // Passing -v surfaces the omitted empty directories for directory limits.
+    // Machine-readable formats stay silent on stderr without -v.
     sloc_guard!()
         .current_dir(fixture.path())
         .args([
@@ -203,15 +207,38 @@ fn check_all_empty_dirs_passes_silently_for_max_dirs_and_max_depth() {
             "--no-sloc-cache",
             "--max-dirs",
             "2",
+            "--format",
+            "json",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("No visible files").not());
+
+    // Passing -v surfaces the notice even in JSON format without polluting stdout.
+    let json_verbose = sloc_guard!()
+        .current_dir(fixture.path())
+        .args([
+            "check",
+            "tmp",
+            "--no-config",
+            "--no-sloc-cache",
+            "--max-dirs",
+            "2",
+            "--format",
+            "json",
             "-v",
         ])
         .assert()
         .success()
-        .stderr(predicate::str::contains(
-            "Ignored 6 empty directories for directory limits.",
-        ));
+        .get_output()
+        .clone();
+    let _: serde_json::Value = serde_json::from_slice(&json_verbose.stdout).unwrap();
+    assert!(
+        String::from_utf8_lossy(&json_verbose.stderr)
+            .contains("No visible files found; skipped 6 directory paths for directory limits.")
+    );
 
-    // --quiet suppresses even verbose notices.
+    // --quiet suppresses notices even with -v.
     sloc_guard!()
         .current_dir(fixture.path())
         .args([
@@ -226,11 +253,11 @@ fn check_all_empty_dirs_passes_silently_for_max_dirs_and_max_depth() {
         ])
         .assert()
         .success()
-        .stderr(predicate::str::contains("Ignored").not());
+        .stderr(predicate::str::contains("skipped").not());
 }
 
 #[test]
-fn check_verbose_reports_ignored_empty_dirs_only_when_dir_or_depth_limits_are_finite() {
+fn check_populated_repo_stays_quiet_by_default_and_reports_omitted_dirs_under_verbose() {
     let fixture = TestFixture::new();
     fixture.create_config(
         r#"
@@ -252,34 +279,46 @@ max_dirs = 5
     fixture.create_rust_file("src/main.rs", 1);
     fixture.create_dir("src/empty_one");
 
+    // Normal run on a populated repository emits zero stderr noise.
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args(["check", "src", "--no-sloc-cache"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Skipped").not())
+        .stderr(predicate::str::contains("no visible files").not());
+
+    // Verbose run surfaces singular count accurately.
     sloc_guard!()
         .current_dir(fixture.path())
         .args(["check", "src", "--no-sloc-cache", "-v"])
         .assert()
         .success()
         .stderr(predicate::str::contains(
-            "Ignored 1 empty directory for directory limits.",
+            "Skipped 1 directory path with no visible files for directory limits.",
         ));
 
     fixture.create_dir("src/empty_two");
     fixture.create_file("src/logs/debug.log", "ignored\n");
 
+    // Verbose run surfaces plural count accurately (including gitignored-only dirs).
     sloc_guard!()
         .current_dir(fixture.path())
         .args(["check", "src", "--no-sloc-cache", "-v"])
         .assert()
         .success()
         .stderr(predicate::str::contains(
-            "Ignored 3 empty directories for directory limits.",
+            "Skipped 3 directory paths with no visible files for directory limits.",
         ));
 
-    // Configs without finite max_dirs/max_depth (e.g. file-only, max_files-only, unlimited,
-    // or deny_dirs-only) do not emit the ignored-empty-dirs notice even under -v.
+    // Configs without applicable finite max_dirs/max_depth (file-only, max_files-only,
+    // unlimited, deny_dirs-only, or rule-scoped unlimited override) emit no notice under -v.
     for toml in [
         "version = \"2\"\n[structure]\ndeny_extensions = [\".exe\"]\n",
         "version = \"2\"\n[structure]\nmax_files = 10\n",
         "version = \"2\"\n[structure]\nmax_dirs = -1\ndeny_extensions = [\".exe\"]\n",
         "version = \"2\"\n[structure]\ndeny_dirs = [\"other\"]\n",
+        "version = \"2\"\n[structure]\nmax_dirs = 5\n[[structure.rules]]\nscope = \"src/\"\nmax_dirs = -1\n",
     ] {
         fixture.create_config(toml);
         sloc_guard!()
@@ -287,7 +326,7 @@ max_dirs = 5
             .args(["check", "src", "--no-sloc-cache", "-v"])
             .assert()
             .success()
-            .stderr(predicate::str::contains("empty").not());
+            .stderr(predicate::str::contains("no visible files").not());
     }
 }
 

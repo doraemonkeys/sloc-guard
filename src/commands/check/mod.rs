@@ -31,7 +31,8 @@ pub(crate) use check_processing::{
 pub(crate) use check_scan::scan_or_filter_files;
 #[cfg(test)]
 pub(crate) use runner::{
-    CheckOptions, format_ignored_empty_dirs_verbose_notice, run_check_impl, run_check_with_context,
+    CheckOptions, OmittedDirsNotice, run_check_impl, run_check_with_context,
+    select_omitted_dirs_notice,
 };
 
 #[cfg(test)]

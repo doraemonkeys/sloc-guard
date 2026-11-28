@@ -127,9 +127,9 @@ fn subtree_scope_relative_depth_anchors_at_base_directory() {
 
     let mut stats = HashMap::new();
     // Depth 4 from scan root, but only 2 below src/features: exceeds the limit of 1.
-    stats.insert(PathBuf::from("src/features/auth/api"), dir_stats(0, 0, 4));
+    stats.insert(PathBuf::from("src/features/auth/api"), dir_stats(1, 0, 4));
     // The base directory itself sits at relative depth 0.
-    stats.insert(PathBuf::from("src/features"), dir_stats(0, 0, 2));
+    stats.insert(PathBuf::from("src/features"), dir_stats(1, 0, 2));
 
     let violations = checker.check(&stats);
     assert_eq!(violations.len(), 1);

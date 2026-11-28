@@ -3,9 +3,10 @@
 //! Covers: content/structure explanation formatting, `warn_at` source display,
 //! excluded file output, and edge cases like unlimited/none limits.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::checker::DirInventorySource;
+use crate::checker::{DirInventorySource, DirStats};
 use crate::cli::ExplainFormat;
 use crate::config::{Config, ContentConfig, ContentRule, StructureConfig, StructureRule};
 
@@ -381,13 +382,25 @@ fn count_exclude_config() -> StructureConfig {
     }
 }
 
-fn count_exclude_inventory() -> crate::checker::DirStats {
-    crate::checker::DirStats {
-        files: vec!["a.rs".into(), "README.md".into(), "x.gen".into()],
-        dirs: vec!["build".into()],
-        ignored_empty_dirs: 0,
-        depth: 2,
-    }
+fn count_exclude_inventory() -> HashMap<PathBuf, DirStats> {
+    let mut tree = HashMap::new();
+    tree.insert(
+        PathBuf::from("src/api"),
+        DirStats {
+            files: vec!["a.rs".into(), "README.md".into(), "x.gen".into()],
+            dirs: vec!["build".into()],
+            depth: 2,
+        },
+    );
+    tree.insert(
+        PathBuf::from("src/api/build"),
+        DirStats {
+            files: vec!["out.js".into()],
+            dirs: Vec::new(),
+            depth: 3,
+        },
+    );
+    tree
 }
 
 #[test]
@@ -479,27 +492,48 @@ fn format_structure_json_distinguishes_not_scanned_from_no_hits() {
 
 #[test]
 fn format_structure_text_labels_no_visible_files_directory() {
-    let checker = crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
+    // With max_files only (no max_dirs/max_depth): mentions allow/deny policies, omits max_dirs/max_depth hint.
+    let files_only_checker =
+        crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
+    let mut empty_tree = HashMap::new();
+    empty_tree.insert(PathBuf::from("src/api"), DirStats::default());
 
-    let explanation = checker.explain(
+    let explanation = files_only_checker.explain(
         &PathBuf::from("src/api"),
-        DirInventorySource::NoVisibleFiles,
+        DirInventorySource::ConfiguredScan(&empty_tree),
     );
     let output = format_structure_explanation(&explanation, ExplainFormat::Text).unwrap();
 
-    assert!(output.contains("Counts:  skipped - no visible files in directory subtree"));
-    assert!(output.contains("add .gitkeep to include"));
+    assert!(output.contains("Counts:  omitted - no visible files in directory subtree"));
+    assert!(output.contains("directory allow/deny policies still apply"));
+    assert!(!output.contains("max_dirs/max_depth"));
     assert!(!output.contains("raw ->"));
     assert!(!output.contains("excluded:"));
+
+    // With finite max_dirs: mentions max_dirs/max_depth and .gitkeep hint as well.
+    let mut dir_limit_cfg = count_exclude_config();
+    dir_limit_cfg.max_dirs = Some(5);
+    let dir_limit_checker = crate::checker::StructureChecker::new(&dir_limit_cfg).unwrap();
+    let dir_explanation = dir_limit_checker.explain(
+        &PathBuf::from("src/api"),
+        DirInventorySource::ConfiguredScan(&empty_tree),
+    );
+    let dir_output = format_structure_explanation(&dir_explanation, ExplainFormat::Text).unwrap();
+
+    assert!(dir_output.contains("skipped for max_dirs/max_depth"));
+    assert!(dir_output.contains("directory allow/deny policies still apply"));
+    assert!(dir_output.contains("add .gitkeep to include"));
 }
 
 #[test]
 fn format_structure_json_labels_no_visible_files_directory() {
     let checker = crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
+    let mut empty_tree = HashMap::new();
+    empty_tree.insert(PathBuf::from("src/api"), DirStats::default());
 
     let explanation = checker.explain(
         &PathBuf::from("src/api"),
-        DirInventorySource::NoVisibleFiles,
+        DirInventorySource::ConfiguredScan(&empty_tree),
     );
     let output = format_structure_explanation(&explanation, ExplainFormat::Json).unwrap();
 
@@ -510,60 +544,85 @@ fn format_structure_json_labels_no_visible_files_directory() {
 }
 
 #[test]
-fn format_structure_text_and_json_surface_ignored_empty_child_dirs() {
+fn format_structure_text_and_json_surface_omitted_no_file_child_dirs() {
     let checker = crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
 
-    let one_empty = crate::checker::DirStats {
-        files: vec!["a.rs".into()],
-        dirs: vec!["sub".into()],
-        ignored_empty_dirs: 1,
-        depth: 1,
-    };
+    let mut one_omitted = HashMap::new();
+    one_omitted.insert(
+        PathBuf::from("src"),
+        DirStats {
+            files: vec!["a.rs".into()],
+            dirs: vec!["sub".into(), "empty_one".into()],
+            depth: 1,
+        },
+    );
+    one_omitted.insert(
+        PathBuf::from("src/sub"),
+        DirStats {
+            files: vec!["mod.rs".into()],
+            dirs: Vec::new(),
+            depth: 2,
+        },
+    );
+    one_omitted.insert(PathBuf::from("src/empty_one"), DirStats::default());
+
     let out_one = format_structure_explanation(
         &checker.explain(
             &PathBuf::from("src"),
-            DirInventorySource::ConfiguredScan(&one_empty),
+            DirInventorySource::ConfiguredScan(&one_omitted),
         ),
         ExplainFormat::Text,
     )
     .unwrap();
-    assert!(out_one.contains("(1 empty dir ignored)"));
-    assert!(out_one.contains("scanner excludes + gitignore + empty-dir pruning"));
+    assert!(out_one.contains("dirs=2 raw -> 1 effective (1 with no visible files omitted)"));
+    assert!(out_one.contains("Omitted (no visible files): empty_one/"));
+    assert!(out_one.contains("scanner excludes + gitignore + no-visible-file dir pruning"));
 
-    let two_empty = crate::checker::DirStats {
-        ignored_empty_dirs: 2,
-        ..one_empty
-    };
+    let mut two_omitted = one_omitted;
+    two_omitted
+        .get_mut(&PathBuf::from("src"))
+        .unwrap()
+        .dirs
+        .push("logs".into());
+    two_omitted.insert(PathBuf::from("src/logs"), DirStats::default());
+
     let out_two = format_structure_explanation(
         &checker.explain(
             &PathBuf::from("src"),
-            DirInventorySource::ConfiguredScan(&two_empty),
+            DirInventorySource::ConfiguredScan(&two_omitted),
         ),
         ExplainFormat::Text,
     )
     .unwrap();
-    assert!(out_two.contains("(2 empty dirs ignored)"));
+    assert!(out_two.contains("dirs=3 raw -> 1 effective (2 with no visible files omitted)"));
+    assert!(out_two.contains("Omitted (no visible files): empty_one/, logs/"));
 
     let json_two = format_structure_explanation(
         &checker.explain(
             &PathBuf::from("src"),
-            DirInventorySource::ConfiguredScan(&two_empty),
+            DirInventorySource::ConfiguredScan(&two_omitted),
         ),
         ExplainFormat::Json,
     )
     .unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&json_two).unwrap();
     assert_eq!(parsed["inventory"]["basis"], "configured_scan");
-    assert_eq!(parsed["inventory"]["ignored_empty_dirs"], 2);
+    assert_eq!(parsed["inventory"]["counts"]["raw_dir_count"], 3);
+    assert_eq!(parsed["inventory"]["counts"]["effective_dir_count"], 1);
+    assert_eq!(
+        parsed["inventory"]["omitted_no_file_dirs"],
+        serde_json::json!(["empty_one", "logs"])
+    );
 }
 
 #[test]
 fn format_structure_text_labels_directory_excluded_from_scan() {
     let checker = crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
+    let empty_scan: HashMap<PathBuf, DirStats> = HashMap::new();
 
     let explanation = checker.explain(
         &PathBuf::from("src/api"),
-        DirInventorySource::ExcludedFromScan,
+        DirInventorySource::ConfiguredScan(&empty_scan),
     );
     let output = format_structure_explanation(&explanation, ExplainFormat::Text).unwrap();
 
@@ -576,10 +635,11 @@ fn format_structure_text_labels_directory_excluded_from_scan() {
 #[test]
 fn format_structure_json_labels_directory_excluded_from_scan() {
     let checker = crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
+    let empty_scan: HashMap<PathBuf, DirStats> = HashMap::new();
 
     let explanation = checker.explain(
         &PathBuf::from("src/api"),
-        DirInventorySource::ExcludedFromScan,
+        DirInventorySource::ConfiguredScan(&empty_scan),
     );
     let output = format_structure_explanation(&explanation, ExplainFormat::Json).unwrap();
 
@@ -603,15 +663,45 @@ fn format_limit_helper_values() {
 
 #[test]
 fn format_no_structure_limits_notice_distinguishes_global_policies_from_unconfigured() {
-    let unconfigured = format_no_structure_limits_notice(std::path::Path::new("src"), false);
+    let unconfigured =
+        format_no_structure_limits_notice(std::path::Path::new("src"), false, ExplainFormat::Text)
+            .unwrap();
     assert!(unconfigured.contains("Path: src"));
     assert!(unconfigured.contains("No structure rules configured."));
     assert!(unconfigured.contains("Add [structure] section"));
 
-    let global_policies = format_no_structure_limits_notice(std::path::Path::new("src"), true);
+    let global_policies =
+        format_no_structure_limits_notice(std::path::Path::new("src"), true, ExplainFormat::Text)
+            .unwrap();
     assert!(global_policies.contains("Path: src"));
     assert!(global_policies.contains("No directory limits or [[structure.rules]] configured."));
     assert!(global_policies.contains("Global [structure] allow/deny policies are active"));
     assert!(global_policies.contains("sloc-guard config show"));
     assert!(!global_policies.contains("No structure rules configured."));
+
+    let json_global =
+        format_no_structure_limits_notice(std::path::Path::new("src"), true, ExplainFormat::Json)
+            .unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&json_global).unwrap();
+    assert_eq!(parsed["path"], "src");
+    assert_eq!(parsed["configured"], false);
+    assert_eq!(parsed["global_policies_active"], true);
+    assert!(
+        parsed["message"]
+            .as_str()
+            .unwrap()
+            .contains("Global [structure] allow/deny policies are active")
+    );
+
+    let json_unconfigured =
+        format_no_structure_limits_notice(std::path::Path::new("src"), false, ExplainFormat::Json)
+            .unwrap();
+    let parsed_unconf: serde_json::Value = serde_json::from_str(&json_unconfigured).unwrap();
+    assert_eq!(parsed_unconf["global_policies_active"], false);
+    assert!(
+        parsed_unconf["message"]
+            .as_str()
+            .unwrap()
+            .contains("No structure rules configured.")
+    );
 }

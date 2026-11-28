@@ -1,15 +1,15 @@
+use std::collections::HashMap;
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::checker::{
     ContentExplanation, ContentRuleMatch, CountExcludeSource, DirInventory, DirInventorySource,
-    MatchStatus, StructureExplanation, StructureRuleMatch, WarnAtSource,
+    DirStats, MatchStatus, StructureExplanation, StructureRuleMatch, WarnAtSource,
 };
 use crate::cli::{Cli, ExplainArgs, ExplainFormat};
-use crate::config::FetchPolicy;
+use crate::config::{FetchPolicy, UNLIMITED};
 use crate::error::SlocGuardError;
 use crate::project::ProjectPaths;
-use crate::scanner::ScannedDir;
 use crate::{EXIT_CONFIG_ERROR, EXIT_SUCCESS};
 
 use super::config_notice::{print_config_notice, print_preset_notice};
@@ -87,18 +87,24 @@ pub(crate) fn run_explain_impl(args: &ExplainArgs, cli: &Cli) -> crate::Result<(
     } else if path.is_dir() {
         match ctx.structure_checker.as_ref() {
             Some(checker) if checker.is_enabled() => {
-                let scanned = scan_dir_inventory(&ctx, path, &logical_path)?;
-                let inventory = scanned_dir_to_inventory_source(scanned.as_ref());
-                let explanation = checker.explain(&logical_path, inventory);
+                let dir_stats = scan_dir_inventory(&ctx, path, &logical_path)?;
+                let explanation = checker.explain(
+                    &logical_path,
+                    DirInventorySource::ConfiguredScan(&dir_stats),
+                );
                 println!(
                     "{}",
                     format_structure_explanation(&explanation, args.format)?
                 );
             }
             _ => {
-                print!(
+                println!(
                     "{}",
-                    format_no_structure_limits_notice(&logical_path, config.structure.is_enabled())
+                    format_no_structure_limits_notice(
+                        &logical_path,
+                        config.structure.is_enabled(),
+                        args.format,
+                    )?
                 );
             }
         }
@@ -112,6 +118,14 @@ pub(crate) fn run_explain_impl(args: &ExplainArgs, cli: &Cli) -> crate::Result<(
     Ok(())
 }
 
+#[derive(serde::Serialize)]
+struct NoStructureLimitsNotice<'a> {
+    path: &'a Path,
+    configured: bool,
+    global_policies_active: bool,
+    message: &'static str,
+}
+
 /// Format the directory fallback notice when `StructureChecker` has no limits or `[[structure.rules]]`.
 ///
 /// Distinguishes a completely unconfigured `[structure]` section from a config that
@@ -120,46 +134,54 @@ pub(crate) fn run_explain_impl(args: &ExplainArgs, cli: &Cli) -> crate::Result<(
 pub(super) fn format_no_structure_limits_notice(
     logical_path: &Path,
     structure_enabled: bool,
-) -> String {
-    let mut output = String::new();
-    let _ = writeln!(output, "Path: {}\n", logical_path.display());
-    if structure_enabled {
-        output.push_str("No directory limits or [[structure.rules]] configured.\n");
-        output.push_str(
-            "Global [structure] allow/deny policies are active; run `sloc-guard config show` to inspect them.\n",
-        );
-    } else {
-        output.push_str("No structure rules configured.\n");
-        output.push_str("Add [structure] section to your config to enable directory limits.\n");
+    format: ExplainFormat,
+) -> crate::Result<String> {
+    match format {
+        ExplainFormat::Json => {
+            let message = if structure_enabled {
+                "No directory limits or [[structure.rules]] configured. Global [structure] allow/deny policies are active; run `sloc-guard config show` to inspect them."
+            } else {
+                "No structure rules configured. Add [structure] section to your config to enable directory limits."
+            };
+            format_json(&NoStructureLimitsNotice {
+                path: logical_path,
+                configured: false,
+                global_policies_active: structure_enabled,
+                message,
+            })
+        }
+        ExplainFormat::Text => {
+            let mut output = String::new();
+            let _ = writeln!(output, "Path: {}\n", logical_path.display());
+            if structure_enabled {
+                output.push_str("No directory limits or [[structure.rules]] configured.\n");
+                output.push_str(
+                    "Global [structure] allow/deny policies are active; run `sloc-guard config show` to inspect them.",
+                );
+            } else {
+                output.push_str("No structure rules configured.\n");
+                output
+                    .push_str("Add [structure] section to your config to enable directory limits.");
+            }
+            Ok(output)
+        }
     }
-    output
 }
 
-/// Convert a scanned directory outcome into a [`DirInventorySource`] for `StructureChecker::explain`.
-pub(super) const fn scanned_dir_to_inventory_source(
-    scanned: Option<&ScannedDir>,
-) -> DirInventorySource<'_> {
-    match scanned {
-        Some(ScannedDir::Active(stats)) => DirInventorySource::ConfiguredScan(stats),
-        Some(ScannedDir::NoVisibleFiles) => DirInventorySource::NoVisibleFiles,
-        None => DirInventorySource::ExcludedFromScan,
-    }
-}
-
-/// Inventory a directory's immediate children via the config-driven scan.
+/// Inventory directories via the config-driven scan.
 ///
 /// Runs the same structure-aware scan `check` runs — scanner excludes,
-/// gitignore, empty-directory pruning for directory limits, and no-follow
-/// symlink handling included — rooted at the configuration root, so a directory
-/// the scan prunes or skips for directory limits surfaces honestly here instead
-/// of pretending `check` counts it. A directory outside the configuration root
-/// is scanned as its own root, mirroring `check <dir>`.
-/// Returns `None` when the scan itself pruned the directory before visiting it.
+/// gitignore, and no-follow symlink handling included — rooted at the
+/// configuration root, and returns the rebased raw directory map so
+/// `StructureChecker::explain` can classify excluded, no-visible-file, and
+/// active directories using the exact same tree analysis as `check`. A
+/// directory outside the configuration root is scanned as its own root,
+/// mirroring `check <dir>`.
 fn scan_dir_inventory(
     ctx: &CheckContext,
     path: &Path,
     logical_path: &Path,
-) -> crate::Result<Option<ScannedDir>> {
+) -> crate::Result<HashMap<PathBuf, DirStats>> {
     let scan_root = if logical_path.is_absolute() || logical_path.starts_with("..") {
         path.to_path_buf()
     } else {
@@ -169,7 +191,7 @@ fn scan_dir_inventory(
         .scanner
         .scan_all_with_structure(&[scan_root], ctx.structure_scan_config.as_ref())?;
     scan_result.rebase_logical_paths(ctx.project_paths());
-    Ok(scan_result.directories.remove(logical_path))
+    Ok(scan_result.dir_stats)
 }
 
 fn format_content_explanation(
@@ -332,29 +354,47 @@ fn format_structure_text(exp: &StructureExplanation) -> String {
     match &exp.inventory {
         DirInventory::ConfiguredScan {
             counts,
-            ignored_empty_dirs,
+            omitted_no_file_dirs,
         } => {
-            let empty_suffix = match *ignored_empty_dirs {
+            let omitted_suffix = match omitted_no_file_dirs.len() {
                 0 => String::new(),
-                1 => " (1 empty dir ignored)".to_string(),
-                count => format!(" ({count} empty dirs ignored)"),
+                count => format!(" ({count} with no visible files omitted)"),
             };
             let _ = writeln!(
                 output,
-                "  Counts:  files={} raw -> {} effective, dirs={} raw -> {} effective{empty_suffix}",
+                "  Counts:  files={} raw -> {} effective, dirs={} raw -> {} effective{omitted_suffix}",
                 counts.raw_file_count,
                 counts.effective_file_count,
                 counts.raw_dir_count,
                 counts.effective_dir_count
             );
+            if !omitted_no_file_dirs.is_empty() {
+                let rendered: Vec<String> = omitted_no_file_dirs
+                    .iter()
+                    .map(|dir| format!("{dir}/"))
+                    .collect();
+                let _ = writeln!(
+                    output,
+                    "  Omitted (no visible files): {}",
+                    rendered.join(", ")
+                );
+            }
             output.push_str(
-                "  Note:    counts reflect the configured scan (scanner excludes + gitignore + empty-dir pruning); check-time CLI flags such as --exclude are not visible here\n",
+                "  Note:    counts reflect the configured scan (scanner excludes + gitignore + no-visible-file dir pruning); check-time CLI flags such as --exclude are not visible here\n",
             );
         }
         DirInventory::NoVisibleFiles => {
-            output.push_str(
-                "  Counts:  skipped - no visible files in directory subtree (excluded from max_dirs/max_depth; add .gitkeep to include)\n",
-            );
+            let has_dir_or_depth = exp.effective_max_dirs.is_some_and(|v| v != UNLIMITED)
+                || exp.effective_max_depth.is_some_and(|v| v != UNLIMITED);
+            if has_dir_or_depth {
+                output.push_str(
+                    "  Counts:  omitted - no visible files in directory subtree (skipped for max_dirs/max_depth; directory allow/deny policies still apply; add .gitkeep to include)\n",
+                );
+            } else {
+                output.push_str(
+                    "  Counts:  omitted - no visible files in directory subtree (directory allow/deny policies still apply)\n",
+                );
+            }
         }
         DirInventory::ExcludedFromScan => {
             output.push_str(

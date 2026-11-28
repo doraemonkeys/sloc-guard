@@ -393,11 +393,12 @@ fn directory_scanner_walkdir_prunes_excluded_directories() {
     assert!(result.files.iter().any(|f| f.ends_with("main.rs")));
     // node_modules content should be pruned entirely
     assert!(!result.files.iter().any(|f| f.ends_with("bundle.js")));
-    // node_modules directory itself should not appear in active dir stats (pruned early)
+    // node_modules directory itself should not appear in dir_stats (pruned early)
     assert!(
         !result
-            .active_dirs()
-            .any(|(p, _)| p.to_string_lossy().contains("node_modules"))
+            .dir_stats
+            .keys()
+            .any(|p| p.to_string_lossy().contains("node_modules"))
     );
 }
 

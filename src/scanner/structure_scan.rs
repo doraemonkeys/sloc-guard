@@ -1,15 +1,16 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::{FileFilter, ScanResult, ScannedDir, StructureScanConfig};
+use super::{FileFilter, ScanResult, StructureScanConfig};
 use crate::checker::{DirStats, StructureViolation};
 use crate::project::{ProjectPaths, normalize_for_matching};
 
 /// Helper state for structure-aware scanning.
 ///
 /// Shared by both walkdir-based and gitignore-aware directory traversals so
-/// directory inventory collection, allow/deny policy checks, and empty-directory
-/// pruning for directory limits behave identically under either walker.
+/// raw directory inventory collection and immediate allow/deny policy checks
+/// behave identically under either walker. Omitting subtrees with no visible
+/// files from directory limits is deferred to `StructureChecker`.
 pub(super) struct StructureScanState<'a> {
     result: ScanResult,
     dir_entries: HashMap<PathBuf, DirStats>,
@@ -171,8 +172,8 @@ impl<'a> StructureScanState<'a> {
 
     pub(super) fn process_directory(&mut self, path: &Path, depth: usize) {
         // Directory allow/deny policies apply to every reached directory (even when
-        // empty), whereas empty-directory pruning applies only to directory limits
-        // (max_dirs / max_depth) during finalize().
+        // empty or containing only ignored files); omitting subtrees with no visible
+        // files from directory limits (`max_dirs`/`max_depth`) happens in `StructureChecker`.
         self.check_directory_allowlist_violations(path);
 
         // Initialize this directory's stats
@@ -284,43 +285,8 @@ impl<'a> StructureScanState<'a> {
         }
     }
 
-    /// Walk upward from each populated directory to mark all ancestors inside
-    /// `dir_entries`. Each directory is visited at most once: O(D).
-    fn collect_file_populated_dirs(&self) -> HashSet<PathBuf> {
-        let mut populated = HashSet::new();
-        for (path, stats) in &self.dir_entries {
-            if stats.files.is_empty() {
-                continue;
-            }
-            let mut current = Some(path.as_path());
-            while let Some(dir) = current {
-                if !self.dir_entries.contains_key(dir) || !populated.insert(dir.to_path_buf()) {
-                    break;
-                }
-                current = dir.parent();
-            }
-        }
-        populated
-    }
-
     pub(super) fn finalize(mut self) -> ScanResult {
-        let active = self.collect_file_populated_dirs();
-        let mut directories = HashMap::with_capacity(self.dir_entries.len());
-
-        for (dir_path, mut stats) in std::mem::take(&mut self.dir_entries) {
-            if active.contains(&dir_path) {
-                let before = stats.dirs.len();
-                stats
-                    .dirs
-                    .retain(|name| active.contains(&dir_path.join(name)));
-                stats.ignored_empty_dirs = before - stats.dirs.len();
-                directories.insert(dir_path, ScannedDir::Active(stats));
-            } else {
-                directories.insert(dir_path, ScannedDir::NoVisibleFiles);
-            }
-        }
-
-        self.result.directories = directories;
+        self.result.dir_stats = self.dir_entries;
         self.result
     }
 }

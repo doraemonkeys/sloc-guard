@@ -20,8 +20,8 @@ Rust CLI tool | Clap v4 | TOML config | Exit: 0=pass, 1=threshold exceeded, 2=co
 | `config/*` | `Config` (scanner/content/structure/check separation), `ContentConfig`, `StructureConfig`, `TrendConfig`, `CheckConfig`; loader discovers the nearest ancestor config up to the Git boundary and reports `ConfigOrigin`; `extends` inheritance (local/remote/preset); presets module (rust-strict, node-strict, python-strict, monorepo-base); remote fetching with `FetchPolicy` (Normal: 1h TTL, Offline: ignore TTL, ForceRefresh: skip cache), cache in state directory, `extends_sha256` hash verification; `expires.rs`: date parsing/validation |
 | `language/registry` | `LanguageRegistry`, `Language`, `CommentSyntax` - predefined + custom via [languages.<name>] config |
 | `counter/*` | `CommentDetector`, `SlocCounter` → `CountResult{Stats, IgnoredFile}`, inline ignore directives |
-| `scanner/*` | `FileScanner` trait (`scan()`, `scan_with_structure()`); `ScanResult`, `ScannedDir`, `AllowlistRule`, `StructureScanConfig`; `directory.rs`: `DirectoryScanner` (walkdir + optional .gitignore via `ignore` crate); `structure_scan.rs`: `StructureScanState` (inventory, immediate allow/deny checks, O(D) empty-dir pruning for directory limits); `composite.rs`: `CompositeScanner` (gitignore-aware/regular fallback), `scan_files()`; `filter.rs`: `GlobFilter` |
-| `checker/*` | `Checker` trait; `result.rs`: `CheckResult` enum; `threshold.rs`: `ThresholdChecker` with pre-indexed extension lookup; `explain.rs`: `ContentExplanation`, `StructureExplanation` for rule chain debugging; `structure/`: `StructureChecker` (split into `builder.rs`, `compiled_rules.rs`, `validation.rs`, `violation.rs`) |
+| `scanner/*` | `FileScanner` trait (`scan()`, `scan_with_structure()`); `ScanResult`, `AllowlistRule`, `StructureScanConfig`; `directory.rs`: `DirectoryScanner` (walkdir + optional .gitignore via `ignore` crate, consistent `directory_pruner` pruning); `structure_scan.rs`: `StructureScanState` (raw directory inventory + immediate allow/deny checks); `composite.rs`: `CompositeScanner` (gitignore-aware/regular fallback), `scan_files()`; `filter.rs`: `GlobFilter` |
+| `checker/*` | `Checker` trait; `result.rs`: `CheckResult` enum; `threshold.rs`: `ThresholdChecker` with pre-indexed extension lookup; `explain.rs`: `ContentExplanation`, `StructureExplanation` for rule chain debugging; `structure/`: `StructureChecker` (split into `builder.rs`, `compiled_rules.rs`, `tree.rs` O(D) no-visible-file dir pruning, `validation.rs`, `violation.rs`) |
 | `git/diff` | `GitDiff` - gix-based diff between committed trees (`--diff ref` or `--diff base..target` for explicit range) and staged files detection (`--staged` mode); `GitContext` - current commit hash and branch for trend entries |
 | `baseline`/`cache` | `Baseline` (Content/Structure entries), `Cache` (mtime+size validation, file locking for concurrent access) |
 | `state` | Project root + state paths: `discover_project_root()` (walks up to find `.git/` or `.sloc-guard.toml`), `detect_state_dir()` → `.git/sloc-guard/` (git repo) or `.sloc-guard/` (fallback); `cache_path()` / `history_path()` live under the state dir; `baseline_path()` defaults to `<project_root>/.sloc-guard-baseline.json`; file locking utilities (`try_lock_exclusive_with_timeout`, `try_lock_shared_with_timeout`) for concurrent access protection; timestamp utilities (`current_unix_timestamp`, `try_current_unix_timestamp`) |
@@ -67,9 +67,10 @@ CheckResult::Passed { path, stats, raw_stats, limit, override_reason, violation_
           | Grandfathered { ... }
 ViolationCategory::Content | Structure { violation_type, triggering_rule }
 
-// Structure checking (scan records child inventory per directory; StructureChecker
-// derives effective counts at check time via global ∪ winning-rule count_exclude)
-DirStats { files, dirs, ignored_empty_dirs, depth }
+// Structure checking (scan records raw child inventory per directory; StructureChecker
+// omits subtrees with no visible files and derives effective counts via global ∪ winning-rule count_exclude)
+DirStats { files, dirs, depth }
+StructureCheckReport { violations, active_dir_count, omitted_no_file_dir_count }
 ViolationType::FileCount | DirCount | MaxDepth | DisallowedFile | DisallowedDirectory | DeniedFile { pattern_or_extension } | DeniedDirectory { pattern } | NamingConvention { expected_pattern } | MissingSibling { expected_sibling_pattern } | GroupIncomplete { group_patterns, missing_patterns }
 StructureViolation { path, violation_type, actual, limit, is_warning, override_reason, triggering_rule_pattern }
 
@@ -83,8 +84,8 @@ CountExcludeSource::Global | Rule { index, scope }
 CountExcludePattern { pattern, source, hits: Option<CountExcludeHits> }
 CountExcludeHits { files, dirs }
 StructureCounts { raw_file_count, raw_dir_count, effective_file_count, effective_dir_count }
-DirInventorySource::ConfiguredScan(&DirStats) | NoVisibleFiles | ExcludedFromScan | NotScanned   // explain input
-DirInventory::ConfiguredScan { counts, ignored_empty_dirs } | NoVisibleFiles | ExcludedFromScan | NotScanned   // explain output; JSON "basis" tag
+DirInventorySource::ConfiguredScan(&HashMap<PathBuf, DirStats>) | NotScanned   // explain input
+DirInventory::ConfiguredScan { counts, omitted_no_file_dirs } | NoVisibleFiles | ExcludedFromScan | NotScanned   // explain output; JSON "basis" tag
 StructureExplanation { path, matched_rule, effective_max_files, effective_max_dirs, effective_max_depth, warn_threshold, count_exclude, inventory, rule_chain }
 
 // Config Error Types
@@ -134,8 +135,7 @@ FunctionParser: Rust, Go, Python, JS/TS, C/C++
 FileReader trait { read(), metadata() }
 RealFileReader
 FileScanner trait { scan(), scan_all(), scan_with_structure(), scan_all_with_structure() }
-ScannedDir::Active(DirStats) | NoVisibleFiles
-ScanResult { files, directories: HashMap<PathBuf, ScannedDir>, allowlist_violations }
+ScanResult { files, dir_stats: HashMap<PathBuf, DirStats>, allowlist_violations }
 StructureScanConfig { scanner_exclude, scanner_exclude_dir_names (legacy name; complete terminal-`/**` directory-prefix globs), allowlist_rules, global_allow_*, global_deny_* }
 AllowlistRule { scope, allow_extensions, allow_patterns, allow_files, allow_dirs, deny_extensions, deny_patterns, deny_files, deny_dirs, naming_pattern_str }
 CompositeScanner
@@ -174,13 +174,13 @@ CLI args → load_config() → [if --extends-policy=offline] use cache only, err
 → CheckContext::from_config(config, warn_threshold, exclude_patterns, use_gitignore)
    → creates injectable context with CompositeScanner + RealFileReader + StructureScanConfig
 → [if --files] Pure incremental mode: skip directory scan, use provided files, disable structure checks
-   [else if pure SLOC] ctx.scanner.scan_all(paths) → files only (with directory pruning, skips structure inventory & logical rebasing)
-   [else] ctx.scanner.scan_all_with_structure(paths, structure_scan_config) → ScanResult { files, directories, allowlist_violations }
-   (single WalkDir traversal collects both file list AND directory statistics)
+   [else if pure SLOC] ctx.scanner.scan_all(paths) → files only (with directory pruning, skips raw directory inventory & logical rebasing)
+   [else] ctx.scanner.scan_all_with_structure(paths, structure_scan_config) → ScanResult { files, dir_stats, allowlist_violations }
+   (single WalkDir traversal collects both file list AND raw directory statistics)
 → [if --baseline] load_baseline() | [if --diff] filter changed files
 → get_skip_settings_for_path() → per-file skip_comments/skip_blank
 → process_file_with_cache(ctx.file_reader) → ThresholdChecker::check() → CheckResult (parallel)
-→ [if !--files] StructureChecker::check(scan_result.active_dirs()) → StructureViolation (uses pre-collected stats, no traversal)
+→ [if !--files] StructureChecker::check_with_report(&scan_result.dir_stats) → StructureCheckReport (omits no-visible-file subtrees, applies count_exclude, no extra traversal)
 → merge allowlist_violations from ScanResult
 → [if baseline] mark Grandfathered | [if --update-baseline] save violations to baseline
 → [if --suggest] generate_split_suggestions()

@@ -303,19 +303,97 @@ fn run_check_with_cli_max_dirs_overrides_config() {
 }
 
 // =============================================================================
-// Verbose Ignored Empty Directory Notice Tests
+// Omitted No-Visible-File Directory Notice Tests
 // =============================================================================
 
 #[test]
-fn verbose_ignored_empty_dirs_notice_formats_zero_singular_and_plural() {
-    assert_eq!(format_ignored_empty_dirs_verbose_notice(0), None);
+fn select_omitted_dirs_notice_handles_zero_active_and_populated_modes() {
+    use crate::checker::StructureCheckReport;
+
+    let none_omitted = StructureCheckReport {
+        violations: Vec::new(),
+        active_dir_count: 0,
+        omitted_no_file_dir_count: 0,
+    };
     assert_eq!(
-        format_ignored_empty_dirs_verbose_notice(1).as_deref(),
-        Some("Ignored 1 empty directory for directory limits.")
+        select_omitted_dirs_notice(&none_omitted, false, 1, true),
+        None
+    );
+
+    // Zero-active scan: shown in text mode (even without -v) and under -v,
+    // suppressed in non-text without -v and under --quiet.
+    let zero_active_one = StructureCheckReport {
+        violations: Vec::new(),
+        active_dir_count: 0,
+        omitted_no_file_dir_count: 1,
+    };
+    assert_eq!(
+        select_omitted_dirs_notice(&zero_active_one, true, 1, true),
+        None
     );
     assert_eq!(
-        format_ignored_empty_dirs_verbose_notice(3).as_deref(),
-        Some("Ignored 3 empty directories for directory limits.")
+        select_omitted_dirs_notice(&zero_active_one, false, 0, false),
+        None
+    );
+    let notice = select_omitted_dirs_notice(&zero_active_one, false, 0, true).unwrap();
+    assert_eq!(notice, OmittedDirsNotice::ZeroActive { omitted_paths: 1 });
+    assert_eq!(
+        notice.message(),
+        "No visible files found; skipped 1 directory path for directory limits."
+    );
+    assert_eq!(
+        notice.suggestion(),
+        Some("Add .gitkeep to keep an intentional empty directory counted")
+    );
+
+    let zero_active_many = StructureCheckReport {
+        violations: Vec::new(),
+        active_dir_count: 0,
+        omitted_no_file_dir_count: 4,
+    };
+    let notice = select_omitted_dirs_notice(&zero_active_many, false, 1, false).unwrap();
+    assert_eq!(notice, OmittedDirsNotice::ZeroActive { omitted_paths: 4 });
+    assert_eq!(
+        notice.message(),
+        "No visible files found; skipped 4 directory paths for directory limits."
+    );
+    assert_eq!(
+        notice.suggestion(),
+        Some("Add .gitkeep to keep intentional empty directories counted")
+    );
+
+    // Populated scan: silent without -v, surfaced under -v, suppressed by --quiet.
+    let populated_one = StructureCheckReport {
+        violations: Vec::new(),
+        active_dir_count: 3,
+        omitted_no_file_dir_count: 1,
+    };
+    assert_eq!(
+        select_omitted_dirs_notice(&populated_one, false, 0, true),
+        None
+    );
+    assert_eq!(
+        select_omitted_dirs_notice(&populated_one, true, 1, true),
+        None
+    );
+    let notice = select_omitted_dirs_notice(&populated_one, false, 1, true).unwrap();
+    assert_eq!(notice, OmittedDirsNotice::Verbose { omitted_paths: 1 });
+    assert_eq!(
+        notice.message(),
+        "Skipped 1 directory path with no visible files for directory limits."
+    );
+    assert_eq!(notice.suggestion(), None);
+
+    let populated_many = StructureCheckReport {
+        violations: Vec::new(),
+        active_dir_count: 3,
+        omitted_no_file_dir_count: 3,
+    };
+    let notice = select_omitted_dirs_notice(&populated_many, false, 1, false).unwrap();
+    assert_eq!(notice, OmittedDirsNotice::Verbose { omitted_paths: 3 });
+    assert_eq!(
+        notice.message(),
+        "Skipped 3 directory paths with no visible files for directory limits."
     );
 }
 

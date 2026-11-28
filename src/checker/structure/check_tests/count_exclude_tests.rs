@@ -17,20 +17,30 @@ fn stats_with_children(files: &[&str], dirs: &[&str], depth: usize) -> DirStats 
     DirStats {
         files: files.iter().map(OsString::from).collect(),
         dirs: dirs.iter().map(OsString::from).collect(),
-        ignored_empty_dirs: 0,
         depth,
     }
 }
 
+fn tree_with_populated_dir(
+    path: &str,
+    files: &[&str],
+    dirs: &[&str],
+    depth: usize,
+) -> HashMap<PathBuf, DirStats> {
+    let mut stats = HashMap::new();
+    insert_populated_children(&mut stats, path, files, dirs, depth);
+    stats
+}
+
 fn scanned_counts(explanation: &StructureExplanation) -> StructureCounts {
-    match explanation.inventory {
-        DirInventory::ConfiguredScan { counts, .. } => counts,
+    match &explanation.inventory {
+        DirInventory::ConfiguredScan { counts, .. } => *counts,
         other => panic!("expected scanned inventory, got {other:?}"),
     }
 }
 
-const fn scanned_inventory(stats: &DirStats) -> DirInventorySource<'_> {
-    DirInventorySource::ConfiguredScan(stats)
+const fn scanned_inventory(dir_stats: &HashMap<PathBuf, DirStats>) -> DirInventorySource<'_> {
+    DirInventorySource::ConfiguredScan(dir_stats)
 }
 
 fn hits(explanation: &StructureExplanation, index: usize) -> &CountExcludeHits {
@@ -147,11 +157,7 @@ fn directories_are_excluded_from_dir_count() {
         ..Default::default()
     };
     let checker = StructureChecker::new(&config).unwrap();
-    let mut stats = HashMap::new();
-    stats.insert(
-        PathBuf::from("src"),
-        stats_with_children(&[], &["api", "build"], 1),
-    );
+    let stats = tree_with_populated_dir("src", &[], &["api", "build"], 1);
 
     let violations = checker.check(&stats);
 
@@ -165,11 +171,7 @@ fn excluded_directory_still_counts_without_pattern() {
         ..Default::default()
     };
     let checker = StructureChecker::new(&config).unwrap();
-    let mut stats = HashMap::new();
-    stats.insert(
-        PathBuf::from("src"),
-        stats_with_children(&[], &["api", "build"], 1),
-    );
+    let stats = tree_with_populated_dir("src", &[], &["api", "build"], 1);
 
     let violations = checker.check(&stats);
 
@@ -447,14 +449,8 @@ fn rule_count_exclude_applies_to_dir_count() {
     };
     let checker = StructureChecker::new(&config).unwrap();
     let mut stats = HashMap::new();
-    stats.insert(
-        PathBuf::from("src/app"),
-        stats_with_children(&[], &["api", "build"], 2),
-    );
-    stats.insert(
-        PathBuf::from("src/pkg"),
-        stats_with_children(&[], &["api", "cache"], 2),
-    );
+    insert_populated_children(&mut stats, "src/app", &[], &["api", "build"], 2);
+    insert_populated_children(&mut stats, "src/pkg", &[], &["api", "cache"], 2);
 
     let violations = checker.check(&stats);
 
@@ -547,13 +543,14 @@ fn explain_reports_raw_and_effective_counts_with_per_pattern_hits() {
         ..Default::default()
     };
     let checker = StructureChecker::new(&config).unwrap();
-    let stats = stats_with_children(
+    let tree = tree_with_populated_dir(
+        "src/app",
         &["main.rs", "README.md", "schema.gen"],
         &["api", "build"],
         2,
     );
 
-    let explanation = checker.explain(&PathBuf::from("src/app"), scanned_inventory(&stats));
+    let explanation = checker.explain(&PathBuf::from("src/app"), scanned_inventory(&tree));
 
     let counts = scanned_counts(&explanation);
     assert_eq!(counts.raw_file_count, 3);
@@ -582,9 +579,9 @@ fn explain_attributes_child_to_every_matching_pattern() {
         ..Default::default()
     };
     let checker = StructureChecker::new(&config).unwrap();
-    let stats = stats_with_children(&["README.md", "guide.md"], &[], 2);
+    let tree = tree_with_populated_dir("docs/site", &["README.md", "guide.md"], &[], 2);
 
-    let explanation = checker.explain(&PathBuf::from("docs/site"), scanned_inventory(&stats));
+    let explanation = checker.explain(&PathBuf::from("docs/site"), scanned_inventory(&tree));
 
     assert_eq!(hits(&explanation, 0).files, vec!["README.md", "guide.md"]);
     assert_eq!(hits(&explanation, 1).files, vec!["README.md"]);
@@ -631,9 +628,9 @@ fn explain_outside_any_rule_lists_only_global_patterns() {
         ..Default::default()
     };
     let checker = StructureChecker::new(&config).unwrap();
-    let stats = stats_with_children(&["site.gen", "index.md"], &[], 1);
+    let tree = tree_with_populated_dir("docs", &["site.gen", "index.md"], &[], 1);
 
-    let explanation = checker.explain(&PathBuf::from("docs"), scanned_inventory(&stats));
+    let explanation = checker.explain(&PathBuf::from("docs"), scanned_inventory(&tree));
 
     assert_eq!(explanation.count_exclude.len(), 1);
     assert_eq!(
@@ -653,9 +650,9 @@ fn explain_path_qualified_pattern_reports_no_hits_elsewhere() {
         ..Default::default()
     };
     let checker = StructureChecker::new(&config).unwrap();
-    let stats = stats_with_children(&["README.md"], &[], 1);
+    let tree = tree_with_populated_dir("src", &["README.md"], &[], 1);
 
-    let explanation = checker.explain(&PathBuf::from("src"), scanned_inventory(&stats));
+    let explanation = checker.explain(&PathBuf::from("src"), scanned_inventory(&tree));
 
     // An inventory exists, so the pattern reports empty hits (not absent).
     assert!(hits(&explanation, 0).files.is_empty());
@@ -671,105 +668,51 @@ fn explain_no_visible_files_reports_no_counts_and_no_hits() {
         ..Default::default()
     };
     let checker = StructureChecker::new(&config).unwrap();
+    let mut tree = HashMap::new();
+    tree.insert(PathBuf::from("empty"), stats_with_children(&[], &[], 1));
 
-    let empty = checker.explain(&PathBuf::from("empty"), DirInventorySource::NoVisibleFiles);
+    let empty = checker.explain(&PathBuf::from("empty"), scanned_inventory(&tree));
     assert_eq!(empty.inventory, DirInventory::NoVisibleFiles);
     assert!(empty.count_exclude[0].hits.is_none());
 }
 
 #[test]
-fn explain_configured_scan_propagates_ignored_empty_dirs_count() {
+fn explain_configured_scan_lists_omitted_no_file_dirs() {
     let config = StructureConfig {
         max_dirs: Some(5),
         ..Default::default()
     };
     let checker = StructureChecker::new(&config).unwrap();
-    let stats = DirStats {
-        files: vec!["lib.rs".into()],
-        dirs: vec!["active".into()],
-        ignored_empty_dirs: 3,
-        depth: 1,
-    };
-
-    let explanation = checker.explain(
-        &PathBuf::from("src"),
-        DirInventorySource::ConfiguredScan(&stats),
+    let mut tree = HashMap::new();
+    tree.insert(
+        PathBuf::from("src"),
+        stats_with_children(&["lib.rs"], &["active", "zeta", "alpha"], 1),
     );
+    tree.insert(
+        PathBuf::from("src/active"),
+        stats_with_children(&["mod.rs"], &[], 2),
+    );
+    tree.insert(PathBuf::from("src/zeta"), stats_with_children(&[], &[], 2));
+    tree.insert(PathBuf::from("src/alpha"), stats_with_children(&[], &[], 2));
+
+    let explanation = checker.explain(&PathBuf::from("src"), scanned_inventory(&tree));
     assert_eq!(
         explanation.inventory,
         DirInventory::ConfiguredScan {
             counts: StructureCounts {
                 raw_file_count: 1,
-                raw_dir_count: 1,
+                raw_dir_count: 3,
                 effective_file_count: 1,
                 effective_dir_count: 1,
             },
-            ignored_empty_dirs: 3,
+            omitted_no_file_dirs: vec!["alpha".to_string(), "zeta".to_string()],
         }
     );
 }
 
 #[test]
-fn has_dir_or_depth_limits_ignores_unlimited_and_file_only_limits() {
-    let empty_cfg = StructureChecker::new(&StructureConfig::default()).unwrap();
-    assert!(!empty_cfg.has_dir_or_depth_limits());
-
-    let max_files_only = StructureChecker::new(&StructureConfig {
-        max_files: Some(10),
-        ..Default::default()
-    })
-    .unwrap();
-    assert!(!max_files_only.has_dir_or_depth_limits());
-
-    let unlimited_only = StructureChecker::new(&StructureConfig {
-        max_dirs: Some(UNLIMITED),
-        max_depth: Some(UNLIMITED),
-        rules: vec![StructureRule {
-            scope: "src/**".to_string(),
-            max_dirs: Some(UNLIMITED),
-            max_depth: Some(UNLIMITED),
-            max_files: Some(20),
-            ..Default::default()
-        }],
-        ..Default::default()
-    })
-    .unwrap();
-    assert!(!unlimited_only.has_dir_or_depth_limits());
-
-    for cfg in [
-        StructureConfig {
-            max_dirs: Some(5),
-            ..Default::default()
-        },
-        StructureConfig {
-            max_depth: Some(3),
-            ..Default::default()
-        },
-        StructureConfig {
-            rules: vec![StructureRule {
-                scope: "src/**".to_string(),
-                max_dirs: Some(2),
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
-        StructureConfig {
-            rules: vec![StructureRule {
-                scope: "src/**".to_string(),
-                max_depth: Some(4),
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
-    ] {
-        let checker = StructureChecker::new(&cfg).unwrap();
-        assert!(checker.has_dir_or_depth_limits());
-    }
-}
-
-#[test]
 fn explain_excluded_from_scan_reports_no_counts_and_no_hits() {
-    // A directory the configured scan prunes has no roster: the explanation
+    // A directory absent from the scanned tree has no roster: the explanation
     // must say so instead of inventing counts `check` would never enforce.
     let config = StructureConfig {
         max_files: Some(5),
@@ -777,11 +720,9 @@ fn explain_excluded_from_scan_reports_no_counts_and_no_hits() {
         ..Default::default()
     };
     let checker = StructureChecker::new(&config).unwrap();
+    let tree = tree_with_populated_dir("src", &["main.rs"], &[], 1);
 
-    let explanation = checker.explain(
-        &PathBuf::from("vendor"),
-        DirInventorySource::ExcludedFromScan,
-    );
+    let explanation = checker.explain(&PathBuf::from("vendor"), scanned_inventory(&tree));
 
     assert_eq!(explanation.inventory, DirInventory::ExcludedFromScan);
     assert!(explanation.count_exclude[0].hits.is_none());

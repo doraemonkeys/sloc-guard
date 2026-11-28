@@ -78,8 +78,8 @@ expires = "2025-03-01"
 # =============================================================================
 [structure]
 max_files = 30                       # Max files per directory
-max_dirs = 10                        # Max subdirectories per directory
-max_depth = 8                        # Max nesting depth
+max_dirs = 10                        # Max subdirectories per directory (0 = prohibited; subtrees with no visible files are omitted — add .gitkeep to keep an empty dir counted)
+max_depth = 8                        # Max nesting depth (subtrees with no visible files are omitted)
 warn_threshold = 0.8                 # Warn at 80% of limits
 # Don't count these toward file/dir limits. Bare names match by basename
 # everywhere; path-qualified globs (e.g. "web/**/*_test.go") match relative to

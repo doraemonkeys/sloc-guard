@@ -3,22 +3,19 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
-/// Scanned inventory of a directory's immediate children.
+/// Raw scanned inventory of a directory's immediate children.
 ///
-/// Collected at scan time (after `scanner.exclude`, `.gitignore`, and
-/// empty-directory pruning); the structure checker derives effective file/dir
-/// counts at check time by applying `count_exclude` patterns, mirroring how
-/// content checking stores the raw line decomposition and derives effective
-/// SLOC per rule.
+/// Collected rule-agnostically at scan time (after `scanner.exclude`,
+/// `.gitignore`, and no-follow symlink handling); the structure checker
+/// omits subtrees with no visible files from directory limits and applies
+/// `count_exclude` patterns at check time, mirroring how content checking
+/// stores the raw line decomposition and derives effective SLOC per rule.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DirStats {
     /// Names of immediate visible child files.
     pub files: Vec<OsString>,
-    /// Names of immediate child directories retained for structure limits.
+    /// Names of immediate scanned child directories.
     pub dirs: Vec<OsString>,
-    /// Count of immediate child directories omitted from `dirs` because their
-    /// subtrees contain no visible regular files.
-    pub ignored_empty_dirs: usize,
     /// Depth relative to scan root (root = 0).
     pub depth: usize,
 }
