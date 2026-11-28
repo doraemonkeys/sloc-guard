@@ -497,9 +497,9 @@ const fn dir_noun(count: usize) -> &'static str {
 /// Decide whether to emit a stderr notice about ignored empty or excluded-only directories.
 ///
 /// High-frequency runs on populated repositories stay silent unless `-v` is passed.
-/// When every scanned directory was physically empty (zero active directories left to check),
-/// text output announces the skip even without `-v` so ad-hoc checks on empty directory trees
-/// do not silently look like passing structure rules.
+/// When zero active directories remain and at least one physically empty directory was ignored,
+/// text output announces the skip even without `-v` so ad-hoc checks on empty (or mixed
+/// empty/excluded-only) directory trees do not silently look like passing structure rules.
 #[must_use]
 pub fn select_ignored_dirs_notice(
     structure_enabled: bool,
@@ -513,14 +513,19 @@ pub fn select_ignored_dirs_notice(
 
     if !input.has_active_dirs && input.ignored_empty > 0 && (input.human_text || input.verbose > 0)
     {
-        let message = if input.ignored_empty == 1 {
-            "The scanned directory is empty and was ignored; no structure checks were evaluated."
-                .to_string()
-        } else {
-            format!(
-                "All {} scanned directories are empty and were ignored; no structure checks were evaluated.",
-                input.ignored_empty
-            )
+        let message = match (input.ignored_empty, input.excluded_only) {
+            (1, 0) => {
+                "The scanned directory is empty and was ignored; no structure checks were evaluated."
+                    .to_string()
+            }
+            (empty, 0) => format!(
+                "All {empty} scanned directories are empty and were ignored; no structure checks were evaluated."
+            ),
+            (empty, excluded) => format!(
+                "Ignored {empty} empty {} and skipped {excluded} {} whose entries are all excluded; no structure checks were evaluated.",
+                dir_noun(empty),
+                dir_noun(excluded)
+            ),
         };
         return Some(IgnoredDirsNotice {
             message,

@@ -425,6 +425,72 @@ fn notice_announces_all_empty_scan_in_text_mode_without_verbose() {
 }
 
 #[test]
+fn notice_reports_mixed_empty_and_excluded_only_when_no_active_dirs() {
+    let mixed = select_ignored_dirs_notice(
+        true,
+        IgnoredDirsNoticeInput {
+            has_active_dirs: false,
+            ignored_empty: 1,
+            excluded_only: 2,
+            quiet: false,
+            verbose: 0,
+            human_text: true,
+            hint_mode: EmptyDirsHintMode::CliOrConfig,
+        },
+    )
+    .expect("mixed empty + excluded-only scan with zero active dirs should emit notice");
+    assert_eq!(
+        mixed.message,
+        "Ignored 1 empty directory and skipped 2 directories whose entries are all excluded; no structure checks were evaluated."
+    );
+    assert!(
+        mixed
+            .suggestion
+            .unwrap()
+            .contains("ignore_empty_dirs = false")
+    );
+
+    // Verbose mode also preserves both counts instead of collapsing to the all-empty phrasing.
+    let mixed_verbose = select_ignored_dirs_notice(
+        true,
+        IgnoredDirsNoticeInput {
+            has_active_dirs: false,
+            ignored_empty: 2,
+            excluded_only: 1,
+            quiet: false,
+            verbose: 1,
+            human_text: false,
+            hint_mode: EmptyDirsHintMode::CliOnly,
+        },
+    )
+    .expect("verbose mixed scan should emit combined notice");
+    assert_eq!(
+        mixed_verbose.message,
+        "Ignored 2 empty directories and skipped 1 directory whose entries are all excluded; no structure checks were evaluated."
+    );
+    let suggestion = mixed_verbose.suggestion.unwrap();
+    assert!(suggestion.contains("--check-empty-dirs"));
+    assert!(!suggestion.contains("ignore_empty_dirs = false"));
+
+    // Structured output without -v stays silent even on mixed zero-active scans.
+    assert_eq!(
+        select_ignored_dirs_notice(
+            true,
+            IgnoredDirsNoticeInput {
+                has_active_dirs: false,
+                ignored_empty: 1,
+                excluded_only: 2,
+                quiet: false,
+                verbose: 0,
+                human_text: false,
+                hint_mode: EmptyDirsHintMode::CliOrConfig,
+            },
+        ),
+        None
+    );
+}
+
+#[test]
 fn verbose_notice_distinguishes_empty_and_excluded_only_dirs() {
     let base = IgnoredDirsNoticeInput {
         has_active_dirs: true,
