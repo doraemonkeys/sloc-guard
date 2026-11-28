@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
@@ -235,6 +235,9 @@ impl<F: FileFilter + Send + Sync> FileScanner for DirectoryScanner<F> {
 struct StructureScanState<'a> {
     result: ScanResult,
     dir_entries: HashMap<PathBuf, DirStats>,
+    /// Visited directories in traversal order so deferred directory policy
+    /// checks produce violations in deterministic order.
+    visited_dirs: Vec<PathBuf>,
     structure_config: Option<&'a StructureScanConfig>,
     project_paths: ProjectPaths,
     scanner_project_paths: ProjectPaths,
@@ -251,6 +254,7 @@ impl<'a> StructureScanState<'a> {
         Self {
             result: ScanResult::default(),
             dir_entries: HashMap::new(),
+            visited_dirs: Vec::new(),
             structure_config,
             project_paths,
             scanner_project_paths,
@@ -392,6 +396,36 @@ impl<'a> StructureScanState<'a> {
     }
 
     fn process_directory(&mut self, path: &Path, depth: usize) {
+        // Directory allow/deny policy checks are deferred to finalize() so
+        // empty (and effectively empty) directories are ignored consistently
+        // across quotas, depth limits, and allow/deny rules.
+        self.visited_dirs.push(path.to_path_buf());
+
+        // Initialize this directory's stats
+        self.dir_entries
+            .entry(path.to_path_buf())
+            .or_insert_with(|| DirStats {
+                depth,
+                ..Default::default()
+            });
+
+        // Record in the parent's raw child inventory (if not root)
+        if depth > 0
+            && let Some(parent) = path.parent()
+            && let Some(name) = path.file_name()
+        {
+            let parent_stats = self
+                .dir_entries
+                .entry(parent.to_path_buf())
+                .or_insert_with(|| DirStats {
+                    depth: depth - 1,
+                    ..Default::default()
+                });
+            parent_stats.dirs.push(name.to_os_string());
+        }
+    }
+
+    fn check_directory_allowlist_violations(&mut self, path: &Path) {
         // Rule scopes and directory allow/deny patterns are configuration-root-relative.
         // Derive the parent after rebasing so a scan rooted at `.` from a nested cwd does not
         // accidentally treat the scan root as its own child.
@@ -413,7 +447,6 @@ impl<'a> StructureScanState<'a> {
         // Check global level directory patterns
         if !is_configuration_root && let Some(cfg) = self.structure_config {
             if cfg.has_global_dir_allowlist() {
-                // Allow mode: directory must match global allowlist
                 if !cfg.dir_matches_global_allow(&logical_path) {
                     self.result.allowlist_violations.push(
                         StructureViolation::disallowed_directory(
@@ -457,7 +490,6 @@ impl<'a> StructureScanState<'a> {
         // Check per-rule directory patterns
         if let Some(rule) = matching_rule {
             if rule.has_dir_allowlist() {
-                // Allow mode: directory must match allowlist
                 if !rule.dir_matches(&logical_path) {
                     self.result.allowlist_violations.push(
                         StructureViolation::disallowed_directory(
@@ -467,7 +499,6 @@ impl<'a> StructureScanState<'a> {
                     );
                 }
             } else if let Some(pattern) = rule.dir_matches_deny(&logical_path) {
-                // Deny mode: check per-rule deny_dirs
                 self.result
                     .allowlist_violations
                     .push(StructureViolation::denied_directory(
@@ -477,33 +508,56 @@ impl<'a> StructureScanState<'a> {
                     ));
             }
         }
+    }
 
-        // Initialize this directory's stats
-        self.dir_entries
-            .entry(path.to_path_buf())
-            .or_insert_with(|| DirStats {
-                depth,
-                ..Default::default()
-            });
-
-        // Record in the parent's raw child inventory (if not root)
-        if depth > 0
-            && let Some(parent) = path.parent()
-            && let Some(name) = path.file_name()
-        {
-            let parent_stats = self
-                .dir_entries
-                .entry(parent.to_path_buf())
-                .or_insert_with(|| DirStats {
-                    depth: depth - 1,
-                    ..Default::default()
-                });
-            parent_stats.dirs.push(name.to_os_string());
+    /// Collect all directories whose subtrees contain at least one visible file.
+    ///
+    /// Walks upward from every file-bearing directory, stopping at the scan boundary
+    /// or any already-marked ancestor so every directory is visited at most once: O(D).
+    fn collect_populated_dirs(&self) -> HashSet<PathBuf> {
+        let mut populated = HashSet::new();
+        for (dir_path, stats) in &self.dir_entries {
+            if stats.files.is_empty() {
+                continue;
+            }
+            let mut current = Some(dir_path.as_path());
+            while let Some(path) = current {
+                if !self.dir_entries.contains_key(path) || !populated.insert(path.to_path_buf()) {
+                    break;
+                }
+                current = path.parent();
+            }
         }
+        populated
     }
 
     fn finalize(mut self) -> ScanResult {
+        let populated = self.collect_populated_dirs();
+        let mut empty_dirs = HashSet::new();
+
+        self.dir_entries.retain(|path, _| {
+            if populated.contains(path) {
+                true
+            } else {
+                empty_dirs.insert(path.clone());
+                false
+            }
+        });
+
+        for (dir_path, stats) in &mut self.dir_entries {
+            stats
+                .dirs
+                .retain(|name| populated.contains(&dir_path.join(name)));
+        }
+
+        for dir_path in std::mem::take(&mut self.visited_dirs) {
+            if populated.contains(&dir_path) {
+                self.check_directory_allowlist_violations(&dir_path);
+            }
+        }
+
         self.result.dir_stats = self.dir_entries;
+        self.result.empty_dirs = empty_dirs;
         self.result
     }
 }

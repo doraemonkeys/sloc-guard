@@ -671,6 +671,21 @@ fn explain_path_qualified_pattern_reports_no_hits_elsewhere() {
 }
 
 #[test]
+fn explain_empty_directory_reports_no_counts_and_no_hits() {
+    let config = StructureConfig {
+        max_files: Some(5),
+        count_exclude: vec!["*.md".to_string()],
+        ..Default::default()
+    };
+    let checker = StructureChecker::new(&config).unwrap();
+
+    let explanation = checker.explain(&PathBuf::from("empty"), DirInventorySource::Empty);
+
+    assert_eq!(explanation.inventory, DirInventory::Empty);
+    assert!(explanation.count_exclude[0].hits.is_none());
+}
+
+#[test]
 fn explain_excluded_from_scan_reports_no_counts_and_no_hits() {
     // A directory the configured scan prunes has no roster: the explanation
     // must say so instead of inventing counts `check` would never enforce.

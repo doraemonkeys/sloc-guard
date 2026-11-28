@@ -90,6 +90,7 @@ fn scan_with_structure_records_raw_child_inventory() {
     std::fs::create_dir_all(&sub_dir).unwrap();
     std::fs::write(src_dir.join("main.rs"), "").unwrap();
     std::fs::write(src_dir.join("generated.txt"), "").unwrap();
+    std::fs::write(sub_dir.join("mod.rs"), "").unwrap();
 
     let scanner = DirectoryScanner::new(AcceptAllFilter);
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
@@ -153,7 +154,7 @@ fn scan_with_structure_no_violation_for_matching_files() {
 }
 
 #[test]
-fn scan_with_structure_empty_directory() {
+fn scan_with_structure_empty_directory_is_ignored() {
     let temp_dir = TempDir::new().unwrap();
     let empty_dir = temp_dir.path().join("empty");
     std::fs::create_dir(&empty_dir).unwrap();
@@ -161,8 +162,8 @@ fn scan_with_structure_empty_directory() {
     let scanner = DirectoryScanner::new(AcceptAllFilter);
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
 
-    assert!(result.dir_stats.contains_key(&empty_dir));
-    assert!(result.dir_stats[&empty_dir].files.is_empty());
+    assert!(!result.dir_stats.contains_key(&empty_dir));
+    assert!(result.empty_dirs.contains(&empty_dir));
 }
 
 #[test]
@@ -205,6 +206,8 @@ fn scan_with_structure_multiple_dirs_at_same_level() {
     std::fs::create_dir(&dir2).unwrap();
     std::fs::create_dir(&dir3).unwrap();
     std::fs::write(dir1.join("a.rs"), "").unwrap();
+    std::fs::write(dir2.join("b.rs"), "").unwrap();
+    std::fs::write(dir3.join("c.rs"), "").unwrap();
 
     let scanner = DirectoryScanner::new(AcceptAllFilter);
     let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();

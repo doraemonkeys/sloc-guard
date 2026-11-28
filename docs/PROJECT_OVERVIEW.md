@@ -83,8 +83,8 @@ CountExcludeSource::Global | Rule { index, scope }
 CountExcludePattern { pattern, source, hits: Option<CountExcludeHits> }
 CountExcludeHits { files, dirs }
 StructureCounts { raw_file_count, raw_dir_count, effective_file_count, effective_dir_count }
-DirInventorySource::ConfiguredScan(&DirStats) | ExcludedFromScan | NotScanned   // explain input
-DirInventory::ConfiguredScan { counts } | ExcludedFromScan | NotScanned         // explain output; JSON "basis" tag
+DirInventorySource::ConfiguredScan(&DirStats) | Empty | ExcludedFromScan | NotScanned   // explain input
+DirInventory::ConfiguredScan { counts } | Empty | ExcludedFromScan | NotScanned         // explain output; JSON "basis" tag
 StructureExplanation { path, matched_rule, effective_max_files, effective_max_dirs, effective_max_depth, warn_threshold, count_exclude, inventory, rule_chain }
 
 // Config Error Types
@@ -134,7 +134,7 @@ FunctionParser: Rust, Go, Python, JS/TS, C/C++
 FileReader trait { read(), metadata() }
 RealFileReader
 FileScanner trait { scan(), scan_all(), scan_with_structure(), scan_all_with_structure() }
-ScanResult { files, dir_stats, allowlist_violations }
+ScanResult { files, dir_stats, empty_dirs, allowlist_violations }
 StructureScanConfig { scanner_exclude, scanner_exclude_dir_names (legacy name; complete terminal-`/**` directory-prefix globs), allowlist_rules, global_allow_*, global_deny_* }
 AllowlistRule { scope, allow_extensions, allow_patterns, allow_files, allow_dirs, deny_extensions, deny_patterns, deny_files, deny_dirs, naming_pattern_str }
 CompositeScanner
@@ -173,7 +173,7 @@ CLI args → load_config() → [if --extends-policy=offline] use cache only, err
 → CheckContext::from_config(config, warn_threshold, exclude_patterns, use_gitignore)
    → creates injectable context with CompositeScanner + RealFileReader + StructureScanConfig
 → [if --files] Pure incremental mode: skip directory scan, use provided files, disable structure checks
-   [else] ctx.scanner.scan_all_with_structure(paths, structure_scan_config) → ScanResult { files, dir_stats, allowlist_violations }
+   [else] ctx.scanner.scan_all_with_structure(paths, structure_scan_config) → ScanResult { files, dir_stats, empty_dirs, allowlist_violations }
    (single WalkDir traversal collects both file list AND directory statistics)
 → [if --baseline] load_baseline() | [if --diff] filter changed files
 → get_skip_settings_for_path() → per-file skip_comments/skip_blank

@@ -160,6 +160,10 @@ pub struct StructureCounts {
 pub enum DirInventorySource<'a> {
     /// Roster produced by the config-driven scan.
     ConfiguredScan(&'a super::DirStats),
+    /// The config-driven scan reached this directory, but its subtree has no
+    /// visible files (either physically empty or all files are excluded by
+    /// `scanner.exclude` / `.gitignore`), so `check` ignores it.
+    Empty,
     /// The config-driven scan never reaches this directory (scanner.exclude,
     /// gitignore, or symlink handling prunes it), so `check` has nothing to
     /// count here.
@@ -178,6 +182,8 @@ pub enum DirInventorySource<'a> {
 pub enum DirInventory {
     /// Counts measured from the config-driven scan's roster.
     ConfiguredScan { counts: StructureCounts },
+    /// The directory subtree contains no visible files, so `check` ignores it.
+    Empty,
     /// The config-driven scan excludes this directory; `check` does not
     /// evaluate limits for it under this configuration.
     ExcludedFromScan,

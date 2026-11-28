@@ -55,10 +55,78 @@ fn check_structure_max_files_violation() {
 fn check_structure_max_dirs_violation() {
     let fixture = TestFixture::new();
     fixture.create_config(STRICT_CONFIG_V2); // max_dirs = 1
-    fixture.create_dir("src/sub1");
-    fixture.create_dir("src/sub2"); // Exceeds limit
+    fixture.create_rust_file("src/sub1/a.rs", 1);
+    fixture.create_rust_file("src/sub2/b.rs", 1); // Exceeds limit
     fixture.create_rust_file("src/main.rs", 5);
 
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args(["check", "src", "--no-sloc-cache", "--quiet"])
+        .assert()
+        .code(1);
+}
+
+#[test]
+fn check_structure_ignores_empty_and_effectively_empty_directories() {
+    let fixture = TestFixture::new();
+    fixture.create_config(
+        r#"
+version = "2"
+
+[scanner]
+gitignore = true
+exclude = [".git/**"]
+
+[content]
+extensions = ["rs"]
+max_lines = 100
+
+[structure]
+max_dirs = 1
+max_depth = 2
+deny_dirs = ["leftover", "logs"]
+"#,
+    );
+    fixture.create_file(".gitignore", "*.log\n");
+    fixture.create_rust_file("src/main.rs", 5);
+    fixture.create_rust_file("src/valid/mod.rs", 5);
+    // Physical empty & deeply nested empty dirs should not trigger max_dirs, max_depth, or deny_dirs
+    fixture.create_dir("src/leftover");
+    fixture.create_dir("src/empty_chain/a/b/c");
+    // Directory containing only gitignored files is effectively empty and should also be ignored
+    fixture.create_file("src/logs/debug.log", "ignored\n");
+
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args(["check", "src", "--no-sloc-cache", "--quiet"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn check_structure_retains_directory_with_gitkeep() {
+    let fixture = TestFixture::new();
+    fixture.create_config(
+        r#"
+version = "2"
+
+[scanner]
+gitignore = false
+exclude = []
+
+[content]
+extensions = ["rs"]
+max_lines = 100
+
+[structure]
+max_dirs = 1
+count_exclude = [".gitkeep"]
+"#,
+    );
+    fixture.create_rust_file("src/sub1/a.rs", 1);
+    fixture.create_file("src/sub2/.gitkeep", "");
+
+    // sub2 contains a visible .gitkeep file, so it still counts toward src's max_dirs = 1
     sloc_guard!()
         .current_dir(fixture.path())
         .args(["check", "src", "--no-sloc-cache", "--quiet"])

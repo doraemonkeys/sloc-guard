@@ -13,7 +13,7 @@ pub use structure_config::StructureScanConfig;
 #[cfg(test)]
 pub use structure_config::TestConfigParams;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::checker::{DirStats, StructureViolation};
@@ -25,13 +25,27 @@ use crate::project::{ProjectPaths, UNROOTED_PROJECT_PATHS};
 pub struct ScanResult {
     /// All file paths discovered during scanning.
     pub files: Vec<PathBuf>,
-    /// Directory statistics: raw immediate child inventory and depth.
+    /// Directory statistics: raw immediate child inventory and depth for
+    /// populated directories (those with at least one visible file in their subtree).
     pub dir_stats: HashMap<PathBuf, DirStats>,
+    /// Directories reached by the scan (not pruned by `scanner.exclude` or `.gitignore`)
+    /// that were omitted from `dir_stats` because their subtrees contain no visible files.
+    pub empty_dirs: HashSet<PathBuf>,
     /// Allowlist violations detected during scanning.
     pub allowlist_violations: Vec<StructureViolation>,
 }
 
 impl ScanResult {
+    /// Merge another scan result into this one, keeping `dir_stats` and `empty_dirs` disjoint.
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.files.extend(other.files);
+        self.dir_stats.extend(other.dir_stats);
+        self.empty_dirs.extend(other.empty_dirs);
+        self.empty_dirs
+            .retain(|path| !self.dir_stats.contains_key(path));
+        self.allowlist_violations.extend(other.allowlist_violations);
+    }
+
     /// Rebase paths used for rules, output, and persistent identity to the configuration root.
     ///
     /// Directory traversal initially retains physical paths so files can be opened and filtered by
@@ -50,6 +64,11 @@ impl ScanResult {
                 }
                 (logical, stats)
             })
+            .collect();
+
+        self.empty_dirs = std::mem::take(&mut self.empty_dirs)
+            .into_iter()
+            .map(|path| project_paths.logical(&path))
             .collect();
 
         for violation in &mut self.allowlist_violations {
@@ -110,12 +129,7 @@ pub trait FileScanner: Send + Sync {
     ) -> Result<ScanResult> {
         let mut combined = ScanResult::default();
         for path in paths {
-            let result = self.scan_with_structure(path, structure_config)?;
-            combined.files.extend(result.files);
-            combined.dir_stats.extend(result.dir_stats);
-            combined
-                .allowlist_violations
-                .extend(result.allowlist_violations);
+            combined.merge(self.scan_with_structure(path, structure_config)?);
         }
         Ok(combined)
     }

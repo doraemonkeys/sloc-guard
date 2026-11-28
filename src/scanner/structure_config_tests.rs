@@ -13,6 +13,7 @@ fn scan_result_default() {
     let result = ScanResult::default();
     assert!(result.files.is_empty());
     assert!(result.dir_stats.is_empty());
+    assert!(result.empty_dirs.is_empty());
     assert!(result.allowlist_violations.is_empty());
 }
 

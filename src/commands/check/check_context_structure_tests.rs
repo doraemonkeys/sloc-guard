@@ -287,9 +287,11 @@ fn run_check_with_cli_max_files_overrides_config() {
 fn run_check_with_cli_max_dirs_overrides_config() {
     let temp_dir = TempDir::new().unwrap();
 
-    std::fs::create_dir(temp_dir.path().join("sub1")).unwrap();
-    std::fs::create_dir(temp_dir.path().join("sub2")).unwrap();
-    std::fs::create_dir(temp_dir.path().join("sub3")).unwrap();
+    for name in ["sub1", "sub2", "sub3"] {
+        let sub = temp_dir.path().join(name);
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("mod.rs"), "").unwrap();
+    }
 
     let args = make_check_args_with_structure(vec![temp_dir.path().to_path_buf()], None, Some(2));
 

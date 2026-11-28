@@ -474,6 +474,32 @@ fn format_structure_json_distinguishes_not_scanned_from_no_hits() {
 }
 
 #[test]
+fn format_structure_text_labels_empty_directory() {
+    let checker = crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
+
+    let explanation = checker.explain(&PathBuf::from("src/api"), DirInventorySource::Empty);
+    let output = format_structure_explanation(&explanation, ExplainFormat::Text).unwrap();
+
+    assert!(output.contains("Counts:  empty"));
+    assert!(output.contains("no visible files in this directory subtree"));
+    assert!(!output.contains("raw ->"));
+    assert!(!output.contains("excluded:"));
+}
+
+#[test]
+fn format_structure_json_labels_empty_directory() {
+    let checker = crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
+
+    let explanation = checker.explain(&PathBuf::from("src/api"), DirInventorySource::Empty);
+    let output = format_structure_explanation(&explanation, ExplainFormat::Json).unwrap();
+
+    let parsed: serde_json::Value = serde_json::from_str(&output).expect("Invalid JSON output");
+    assert_eq!(parsed["inventory"]["basis"], "empty");
+    assert!(parsed["inventory"].get("counts").is_none());
+    assert!(parsed["count_exclude"][0].get("hits").is_none());
+}
+
+#[test]
 fn format_structure_text_labels_directory_excluded_from_scan() {
     let checker = crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
 

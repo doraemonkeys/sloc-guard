@@ -86,12 +86,8 @@ pub(crate) fn run_explain_impl(args: &ExplainArgs, cli: &Cli) -> crate::Result<(
     } else if path.is_dir() {
         match ctx.structure_checker.as_ref() {
             Some(checker) if checker.is_enabled() => {
-                let stats = scan_dir_inventory(&ctx, path, &logical_path)?;
-                let inventory = stats.as_ref().map_or(
-                    DirInventorySource::ExcludedFromScan,
-                    DirInventorySource::ConfiguredScan,
-                );
-                let explanation = checker.explain(&logical_path, inventory);
+                let scanned = scan_dir_inventory(&ctx, path, &logical_path)?;
+                let explanation = checker.explain(&logical_path, scanned.as_source());
                 println!(
                     "{}",
                     format_structure_explanation(&explanation, args.format)?
@@ -114,19 +110,40 @@ pub(crate) fn run_explain_impl(args: &ExplainArgs, cli: &Cli) -> crate::Result<(
     Ok(())
 }
 
+/// Owned result of inventorying a directory via the config-driven scan.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ScannedDirInventory {
+    /// Directory contains at least one visible file in its subtree.
+    Populated(DirStats),
+    /// Directory was reached by the scan but has no visible files in its subtree.
+    Empty,
+    /// Directory was pruned by `scanner.exclude` or `.gitignore` and never reached.
+    ExcludedFromScan,
+}
+
+impl ScannedDirInventory {
+    const fn as_source(&self) -> DirInventorySource<'_> {
+        match self {
+            Self::Populated(stats) => DirInventorySource::ConfiguredScan(stats),
+            Self::Empty => DirInventorySource::Empty,
+            Self::ExcludedFromScan => DirInventorySource::ExcludedFromScan,
+        }
+    }
+}
+
 /// Inventory a directory's immediate children via the config-driven scan.
 ///
 /// Runs the same structure-aware scan `check` runs — scanner excludes,
-/// gitignore, and no-follow symlink handling included — rooted at the
-/// configuration root, so a directory the scan prunes is absent here exactly
-/// as it is absent from `check`'s roster. A directory outside the
-/// configuration root is scanned as its own root, mirroring `check <dir>`.
-/// Returns `None` when the scan never reaches the directory.
+/// gitignore, empty-directory pruning, and no-follow symlink handling included —
+/// rooted at the configuration root, so a directory the scan prunes or drops as
+/// empty surfaces honestly here instead of pretending `check` evaluates it. A
+/// directory outside the configuration root is scanned as its own root,
+/// mirroring `check <dir>`.
 fn scan_dir_inventory(
     ctx: &CheckContext,
     path: &Path,
     logical_path: &Path,
-) -> crate::Result<Option<DirStats>> {
+) -> crate::Result<ScannedDirInventory> {
     let scan_root = if logical_path.is_absolute() || logical_path.starts_with("..") {
         path.to_path_buf()
     } else {
@@ -136,7 +153,13 @@ fn scan_dir_inventory(
         .scanner
         .scan_all_with_structure(&[scan_root], ctx.structure_scan_config.as_ref())?;
     scan_result.rebase_logical_paths(ctx.project_paths());
-    Ok(scan_result.dir_stats.remove(logical_path))
+    if let Some(stats) = scan_result.dir_stats.remove(logical_path) {
+        Ok(ScannedDirInventory::Populated(stats))
+    } else if scan_result.empty_dirs.contains(logical_path) {
+        Ok(ScannedDirInventory::Empty)
+    } else {
+        Ok(ScannedDirInventory::ExcludedFromScan)
+    }
 }
 
 fn format_content_explanation(
@@ -310,6 +333,11 @@ fn format_structure_text(exp: &StructureExplanation) -> String {
             );
             output.push_str(
                 "  Note:    counts reflect the configured scan (scanner excludes + gitignore); check-time CLI flags such as --exclude are not visible here\n",
+            );
+        }
+        DirInventory::Empty => {
+            output.push_str(
+                "  Counts:  empty - no visible files in this directory subtree, so check ignores it\n",
             );
         }
         DirInventory::ExcludedFromScan => {

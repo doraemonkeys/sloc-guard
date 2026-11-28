@@ -634,6 +634,7 @@ impl StructureChecker {
                     },
                 }
             }
+            DirInventorySource::Empty => DirInventory::Empty,
             DirInventorySource::ExcludedFromScan => DirInventory::ExcludedFromScan,
             DirInventorySource::NotScanned => DirInventory::NotScanned,
         };

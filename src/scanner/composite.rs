@@ -109,12 +109,7 @@ impl FileScanner for CompositeScanner {
 
         let mut combined = ScanResult::default();
         for path in paths {
-            let result = scanner.scan_with_structure(path, structure_config)?;
-            combined.files.extend(result.files);
-            combined.dir_stats.extend(result.dir_stats);
-            combined
-                .allowlist_violations
-                .extend(result.allowlist_violations);
+            combined.merge(scanner.scan_with_structure(path, structure_config)?);
         }
         Ok(combined)
     }

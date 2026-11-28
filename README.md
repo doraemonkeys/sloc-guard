@@ -212,6 +212,8 @@ Rules follow **last match wins**. Rule-level `count_exclude`:
 - Excluded entries are only exempt from counting — allowlist/deny/naming checks still apply.
 - No rule needed for simple cases: global `count_exclude` accepts path-qualified globs like `web/**/*_test.go`.
 
+Empty directories (including nested empty trees and directories whose files are all filtered out by `.gitignore` or `scanner.exclude`) are ignored by structure checks. Add a `.gitkeep` file if you intentionally track an empty directory.
+
 Run `sloc-guard explain <dir>` to see the winning rule, raw vs effective counts, and which children each pattern excludes. Counts come from a scan under the configured excludes and gitignore — the same roster `check` counts — though check-time CLI flags such as `--exclude` are not visible to `explain`.
 
 ### Git Integration

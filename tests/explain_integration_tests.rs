@@ -293,6 +293,31 @@ max_dirs = 5
 // =============================================================================
 
 #[test]
+fn explain_empty_directory_reports_empty_basis() {
+    let fixture = TestFixture::new();
+    fixture.create_config(CONFIG_WITH_STRUCTURE_RULES);
+    fixture.create_dir("src/empty_dir");
+
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args(["explain", "src/empty_dir"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Counts:  empty"));
+
+    let output = sloc_guard!()
+        .current_dir(fixture.path())
+        .args(["explain", "src/empty_dir", "--format", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(json["inventory"]["basis"], "empty");
+}
+
+#[test]
 fn explain_directory_with_structure_rules() {
     let fixture = TestFixture::new();
     fixture.create_config(CONFIG_WITH_STRUCTURE_RULES);

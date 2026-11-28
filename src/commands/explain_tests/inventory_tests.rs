@@ -9,7 +9,7 @@ use crate::commands::context::CheckContext;
 use crate::config::{Config, ScannerConfig, StructureConfig};
 use crate::project::ProjectPaths;
 
-use super::super::scan_dir_inventory;
+use super::super::{ScannedDirInventory, scan_dir_inventory};
 
 fn config_with(exclude: &[&str], gitignore: bool) -> Config {
     Config {
@@ -45,9 +45,11 @@ fn scan_inventory_drops_scanner_excluded_children() {
     let config = config_with(&["**/*.gen"], false);
     let ctx = context_rooted_at(dir.path(), &config);
 
-    let stats = scan_dir_inventory(&ctx, &dir.path().join("pkg"), Path::new("pkg"))
-        .unwrap()
-        .expect("pkg survives the scan");
+    let ScannedDirInventory::Populated(stats) =
+        scan_dir_inventory(&ctx, &dir.path().join("pkg"), Path::new("pkg")).unwrap()
+    else {
+        panic!("pkg survives the scan");
+    };
 
     assert_eq!(stats.files, vec![OsString::from("kept.rs")]);
     assert_eq!(stats.depth, 1);
@@ -63,24 +65,52 @@ fn scan_inventory_drops_gitignored_children() {
     let config = config_with(&[], true);
     let ctx = context_rooted_at(dir.path(), &config);
 
-    let stats = scan_dir_inventory(&ctx, &dir.path().join("pkg"), Path::new("pkg"))
-        .unwrap()
-        .expect("pkg survives the scan");
+    let ScannedDirInventory::Populated(stats) =
+        scan_dir_inventory(&ctx, &dir.path().join("pkg"), Path::new("pkg")).unwrap()
+    else {
+        panic!("pkg survives the scan");
+    };
 
     assert_eq!(stats.files, vec![OsString::from("kept.rs")]);
 }
 
 #[test]
-fn scan_inventory_reports_pruned_directory_as_absent() {
+fn scan_inventory_reports_pruned_directory_as_excluded() {
     let dir = TempDir::new().unwrap();
     std::fs::create_dir(dir.path().join("vendor")).unwrap();
     std::fs::write(dir.path().join("vendor").join("lib.rs"), "").unwrap();
     let config = config_with(&["vendor/**"], false);
     let ctx = context_rooted_at(dir.path(), &config);
 
-    let stats = scan_dir_inventory(&ctx, &dir.path().join("vendor"), Path::new("vendor")).unwrap();
+    let result = scan_dir_inventory(&ctx, &dir.path().join("vendor"), Path::new("vendor")).unwrap();
 
-    assert_eq!(stats, None);
+    assert_eq!(result, ScannedDirInventory::ExcludedFromScan);
+}
+
+#[test]
+fn scan_inventory_reports_empty_directory_as_empty() {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir(dir.path().join("empty")).unwrap();
+    let config = config_with(&[], false);
+    let ctx = context_rooted_at(dir.path(), &config);
+
+    let result = scan_dir_inventory(&ctx, &dir.path().join("empty"), Path::new("empty")).unwrap();
+
+    assert_eq!(result, ScannedDirInventory::Empty);
+}
+
+#[test]
+fn scan_inventory_reports_directory_with_only_ignored_files_as_empty() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join(".gitignore"), "*.log\n").unwrap();
+    std::fs::create_dir(dir.path().join("logs")).unwrap();
+    std::fs::write(dir.path().join("logs").join("debug.log"), "").unwrap();
+    let config = config_with(&[], true);
+    let ctx = context_rooted_at(dir.path(), &config);
+
+    let result = scan_dir_inventory(&ctx, &dir.path().join("logs"), Path::new("logs")).unwrap();
+
+    assert_eq!(result, ScannedDirInventory::Empty);
 }
 
 #[test]
@@ -95,9 +125,27 @@ fn scan_inventory_outside_config_root_scans_directory_as_own_root() {
     let ctx = context_rooted_at(&project, &config);
     let logical = ctx.project_paths().logical(&outside);
 
-    let stats = scan_dir_inventory(&ctx, &outside, &logical)
-        .unwrap()
-        .expect("outside directory is scanned as its own root");
+    let ScannedDirInventory::Populated(stats) =
+        scan_dir_inventory(&ctx, &outside, &logical).unwrap()
+    else {
+        panic!("outside directory is scanned as its own root");
+    };
 
     assert_eq!(stats.files, vec![OsString::from("file.rs")]);
+}
+
+#[test]
+fn scan_inventory_outside_config_root_reports_empty_directory_as_empty() {
+    let workspace = TempDir::new().unwrap();
+    let project = workspace.path().join("project");
+    let outside = workspace.path().join("outside_empty");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    let config = config_with(&[], false);
+    let ctx = context_rooted_at(&project, &config);
+    let logical = ctx.project_paths().logical(&outside);
+
+    let result = scan_dir_inventory(&ctx, &outside, &logical).unwrap();
+
+    assert_eq!(result, ScannedDirInventory::Empty);
 }
