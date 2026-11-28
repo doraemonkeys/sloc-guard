@@ -124,7 +124,7 @@ impl<'a> CommentDetector<'a> {
 
     /// Try to match a Lua long bracket pattern at the given position.
     /// Returns `Some((matched_length, level))` if matched, where level is the number of `=` signs.
-    fn match_lua_long_bracket(
+    const fn match_lua_long_bracket(
         chars: &[char],
         pos: usize,
         require_dash_prefix: bool,
@@ -168,7 +168,7 @@ impl<'a> CommentDetector<'a> {
     /// - Byte raw strings (`br#"..."#`) are NOT currently supported. They are treated as
     ///   regular identifiers followed by raw strings. This is acceptable for comment detection
     ///   since byte strings don't contain comments.
-    fn match_rust_raw_string(chars: &[char], pos: usize) -> Option<(usize, usize)> {
+    const fn match_rust_raw_string(chars: &[char], pos: usize) -> Option<(usize, usize)> {
         let mut i = pos;
 
         // Must start with `r`

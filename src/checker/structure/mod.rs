@@ -255,7 +255,7 @@ impl StructureChecker {
                         ViolationType::MaxDepth,
                         effective_depth,
                         limit_usize,
-                        limits.override_reason.clone(),
+                        limits.override_reason,
                     ));
                 } else if effective_depth > warn_limit {
                     violations.push(StructureViolation::warning(
@@ -263,7 +263,7 @@ impl StructureChecker {
                         ViolationType::MaxDepth,
                         effective_depth,
                         limit_usize,
-                        limits.override_reason.clone(),
+                        limits.override_reason,
                     ));
                 }
             }
@@ -712,8 +712,7 @@ impl StructureChecker {
                 let display = name.to_string_lossy().into_owned();
                 let global_hits = global.matching_pattern_indices(&child).into_iter();
                 let rule_hits = rule
-                    .map(|rule| rule.matching_pattern_indices(&child))
-                    .unwrap_or_default()
+                    .map_or_default(|rule| rule.matching_pattern_indices(&child))
                     .into_iter()
                     .map(|index| global_len + index);
                 for index in global_hits.chain(rule_hits) {

@@ -208,8 +208,7 @@ fn format_content_text(exp: &ContentExplanation) -> String {
         } => {
             let reason_str = reason
                 .as_ref()
-                .map(|r| format!(" (reason: {r})"))
-                .unwrap_or_default();
+                .map_or_default(|r| format!(" (reason: {r})"));
             let _ = writeln!(
                 output,
                 "  Matched: [[content.rules]] index {index} pattern \"{pattern}\"{reason_str}"
@@ -299,8 +298,7 @@ fn format_structure_text(exp: &StructureExplanation) -> String {
         } => {
             let reason_str = reason
                 .as_ref()
-                .map(|r| format!(" (reason: {r})"))
-                .unwrap_or_default();
+                .map_or_default(|r| format!(" (reason: {r})"));
             let _ = writeln!(
                 output,
                 "  Matched: [[structure.rules]] index {index} pattern \"{pattern}\"{reason_str}"

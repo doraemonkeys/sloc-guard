@@ -374,11 +374,7 @@ impl StructureScanConfig {
         let file_name = file_path.file_name().unwrap_or_default();
 
         // Check global allow files (filename-only matching)
-        if self.global_allow_files.is_match(file_name) {
-            return true;
-        }
-
-        false
+        self.global_allow_files.is_match(file_name)
     }
 
     /// Check if a directory matches global allowlist.

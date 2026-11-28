@@ -91,8 +91,7 @@ pub fn filter_by_git_diff(
         .into_iter()
         .filter(|f| {
             f.canonicalize()
-                .ok()
-                .is_some_and(|canon| changed_canonical.contains(&canon))
+                .is_ok_and(|canon| changed_canonical.contains(&canon))
         })
         .collect();
 

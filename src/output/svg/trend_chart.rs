@@ -436,7 +436,7 @@ impl TrendLineChart {
             .map(|(i, d)| {
                 let x = x_step.mul_add(i as f64, self.padding);
                 let normalized = (d.value - padded_min) / padded_range;
-                let y = baseline_y - normalized * chart_height;
+                let y = normalized.mul_add(-chart_height, baseline_y);
                 (x, y)
             })
             .collect();
