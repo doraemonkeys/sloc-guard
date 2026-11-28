@@ -6,6 +6,7 @@
 
 mod logical_glob;
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 pub(crate) use logical_glob::{
@@ -193,9 +194,16 @@ impl LexicalPath {
         let path = path.as_ref();
         let raw = path.to_string_lossy();
         let windows_rooted = raw.starts_with('\\') && !raw.starts_with("\\\\");
-        let normalized = normalize_for_matching(path);
-        let normalized = normalized.to_string_lossy();
-        let value = normalized.as_ref();
+        // Only normalize separators before anchor classification. Stripping leading `./`
+        // beforehand would let relative paths like `.//src`, `.///server/share`, or `./C:/foo`
+        // masquerade as rooted Unix, UNC, or Windows drive paths; `from_parts` removes all
+        // lexical `.` segments and empty segments uniformly afterwards.
+        let slash_normalized: Cow<'_, str> = if raw.contains('\\') {
+            Cow::Owned(raw.replace('\\', "/"))
+        } else {
+            raw
+        };
+        let value = slash_normalized.as_ref();
 
         if let Some(unc) = value.strip_prefix("//") {
             let mut parts = unc.split('/').filter(|part| !part.is_empty());
@@ -562,6 +570,44 @@ mod tests {
         assert_eq!(
             win.logical(Path::new(r"C:file.rs")),
             PathBuf::from("sub/file.rs")
+        );
+    }
+
+    #[test]
+    fn redundant_leading_dot_and_separators_stay_relative_in_lexical_paths() {
+        let unix = ProjectPaths::rooted_with_cwd(PathBuf::from("/repo"), PathBuf::from("/repo"));
+        assert_eq!(unix.logical(Path::new(".//src")), PathBuf::from("src"));
+        assert_eq!(unix.logical(Path::new("././src")), PathBuf::from("src"));
+        assert_eq!(
+            unix.logical(Path::new(".///server/share")),
+            PathBuf::from("server/share")
+        );
+        assert_eq!(unix.logical(Path::new("./C:/foo")), PathBuf::from("C:/foo"));
+        assert_eq!(
+            unix.physical(Path::new(".//src")),
+            PathBuf::from("/repo/src")
+        );
+        assert_eq!(unix.logical_depth(Path::new(".//src/lib.rs")), 2);
+
+        let unix_sub =
+            ProjectPaths::rooted_with_cwd(PathBuf::from("/repo"), PathBuf::from("/repo/core"));
+        assert_eq!(
+            unix_sub.logical(Path::new(".//src")),
+            PathBuf::from("core/src")
+        );
+        assert_eq!(
+            unix_sub.logical(Path::new("./C:/foo")),
+            PathBuf::from("core/C:/foo")
+        );
+
+        let win =
+            ProjectPaths::rooted_with_cwd(PathBuf::from(r"C:\repo"), PathBuf::from(r"C:\repo"));
+        assert_eq!(win.logical(Path::new(r".\\src")), PathBuf::from("src"));
+        assert_eq!(win.logical(Path::new(".//src")), PathBuf::from("src"));
+        assert_eq!(win.logical(Path::new(r".\.\src")), PathBuf::from("src"));
+        assert_eq!(
+            win.physical(Path::new(r".\\src")),
+            PathBuf::from("C:/repo/src")
         );
     }
 }

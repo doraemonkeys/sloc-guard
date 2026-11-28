@@ -578,8 +578,12 @@ fn scanned_dir_tree_resolves_normalized_key_collisions_deterministically() {
     assert_eq!(tree.len(), 1);
     assert!(!tree.is_empty());
     assert!(tree.contains(Path::new("src")));
+    assert!(tree.contains(Path::new(".//src")));
+    assert!(tree.contains(Path::new("././src")));
     assert!(tree.is_populated(Path::new("src")));
+    assert!(tree.is_populated(Path::new(".//src")));
     assert_eq!(tree.raw_stats(Path::new("src")).unwrap().files.len(), 2);
+    assert_eq!(tree.raw_stats(Path::new("././src")).unwrap().files.len(), 2);
 
     // Same file/dir lengths: lexicographically smaller original path (`./src` < `src`) wins.
     let mut tied = HashMap::new();

@@ -102,10 +102,16 @@ fn strip_trailing_non_root_separators(path: &str) -> &str {
 
 /// Shared leading-dot and separator normalization used by both candidate paths and path globs.
 fn normalize_logical_prefix_and_separators(raw: &str) -> String {
-    let stripped = raw
-        .strip_prefix("./")
-        .or_else(|| raw.strip_prefix(".\\"))
-        .unwrap_or(raw);
+    // Strip all redundant leading `./` / `.\` prefixes and any immediately following repeated
+    // separators (e.g. `.//src`, `././src`) without touching `../` or dotfiles like `.github`.
+    // Stopping after one `strip_prefix("./")` would leave `/src` for `.//src`, turning a relative
+    // path into a Unix root path.
+    let mut stripped = raw;
+    while let Some(after_dot) = stripped.strip_prefix('.')
+        && after_dot.starts_with(['/', '\\'])
+    {
+        stripped = after_dot.trim_start_matches(['/', '\\']);
+    }
 
     if stripped.is_empty() || stripped == "." {
         return String::new();
@@ -122,8 +128,9 @@ fn normalize_logical_prefix_and_separators(raw: &str) -> String {
 ///
 /// Non-root trailing separators are stripped so paths such as `src/` match exact scopes
 /// (`src`) instead of missing them or falsely triggering descendant globs (`src/*`, `src/**`).
-/// One leading `./` (or `.\`) is removed, separators are converted to `/`, and a bare `.`
-/// becomes an empty path representing the configuration root.
+/// Redundant leading `./` (or `.\`) prefixes and immediately following separators are removed,
+/// separators are converted to `/`, and a bare `.` becomes an empty path representing the
+/// configuration root.
 #[must_use]
 pub fn normalize_for_matching(path: &Path) -> PathBuf {
     let path_str = path.to_string_lossy();
@@ -133,10 +140,10 @@ pub fn normalize_for_matching(path: &Path) -> PathBuf {
 
 /// Normalize a configuration glob into the same namespace as logical path candidates.
 ///
-/// Removes one leading `./` (or `.\`) and normalizes path separators while preserving
-/// parent components such as `../` and trailing separators (which carry pattern semantics
-/// such as subtree scopes and directory-only rules). Basename-only patterns should not use
-/// this helper.
+/// Removes redundant leading `./` (or `.\`) prefixes and immediately following separators and
+/// normalizes path separators while preserving parent components such as `../` and trailing
+/// separators (which carry pattern semantics such as subtree scopes and directory-only rules).
+/// Basename-only patterns should not use this helper.
 #[must_use]
 pub fn normalize_pattern_for_matching(pattern: &str) -> String {
     normalize_logical_prefix_and_separators(pattern)
@@ -298,6 +305,55 @@ mod tests {
         assert_eq!(normalize_for_matching(Path::new(".//")), PathBuf::new());
         assert_eq!(normalize_for_matching(Path::new("./.")), PathBuf::new());
         assert_eq!(normalize_for_matching(Path::new("././")), PathBuf::new());
+        assert_eq!(normalize_for_matching(Path::new("././.")), PathBuf::new());
+    }
+
+    #[test]
+    fn normalize_for_matching_strips_repeated_leading_dot_and_separators() {
+        assert_eq!(
+            normalize_for_matching(Path::new(".//src")),
+            PathBuf::from("src")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new(".///src/lib/")),
+            PathBuf::from("src/lib")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new(r".\\src")),
+            PathBuf::from("src")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new(r"./\src\lib/")),
+            PathBuf::from("src/lib")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new("././src")),
+            PathBuf::from("src")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new(r".\.\src\lib")),
+            PathBuf::from("src/lib")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new(".//..")),
+            PathBuf::from("..")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new("../src")),
+            PathBuf::from("../src")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new(".github")),
+            PathBuf::from(".github")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new(".//.github")),
+            PathBuf::from(".github")
+        );
+        assert_eq!(
+            normalize_for_matching(Path::new("././.github/")),
+            PathBuf::from(".github")
+        );
     }
 
     #[test]
@@ -337,12 +393,22 @@ mod tests {
         assert_eq!(normalize_pattern_for_matching("src/"), "src/");
         assert_eq!(normalize_pattern_for_matching(r"src\"), "src/");
         assert_eq!(normalize_pattern_for_matching("./src/"), "src/");
+        assert_eq!(normalize_pattern_for_matching(".//src/"), "src/");
+        assert_eq!(normalize_pattern_for_matching("././src/"), "src/");
+        assert_eq!(normalize_pattern_for_matching(".//src/**"), "src/**");
+        assert_eq!(normalize_pattern_for_matching("././src/**"), "src/**");
+        assert_eq!(normalize_pattern_for_matching("../src/"), "../src/");
+        assert_eq!(normalize_pattern_for_matching(".github/"), ".github/");
+        assert_eq!(normalize_pattern_for_matching(".//.github/"), ".github/");
         assert_eq!(
             normalize_pattern_for_matching("**/node_modules/"),
             "**/node_modules/"
         );
         assert_eq!(normalize_pattern_for_matching("./"), "");
         assert_eq!(normalize_pattern_for_matching(r".\"), "");
+        assert_eq!(normalize_pattern_for_matching(".//"), "");
+        assert_eq!(normalize_pattern_for_matching("././"), "");
+        assert_eq!(normalize_pattern_for_matching("././."), "");
     }
 
     #[test]
@@ -452,6 +518,29 @@ mod tests {
         assert!(
             matching_logical_path_globs(&matcher, &patterns, Path::new("nested/root.rs"))
                 .is_empty()
+        );
+
+        let repeated_dot_patterns = vec![".//root.rs".to_string(), "././root.rs".to_string()];
+        let mut repeated_builder = globset::GlobSetBuilder::new();
+        for pattern in &repeated_dot_patterns {
+            repeated_builder.add(compile_logical_path_glob(pattern).unwrap());
+        }
+        let repeated_matcher = repeated_builder.build().unwrap();
+        assert_eq!(
+            matching_logical_path_globs(
+                &repeated_matcher,
+                &repeated_dot_patterns,
+                Path::new(".//root.rs")
+            ),
+            vec![0, 1]
+        );
+        assert!(
+            matching_logical_path_globs(
+                &repeated_matcher,
+                &repeated_dot_patterns,
+                Path::new("nested/root.rs")
+            )
+            .is_empty()
         );
     }
 }
