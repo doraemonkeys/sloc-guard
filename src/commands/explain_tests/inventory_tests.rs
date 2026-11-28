@@ -5,7 +5,7 @@ use std::path::Path;
 
 use tempfile::TempDir;
 
-use crate::checker::{DirInventory, DirInventorySource};
+use crate::checker::{DirInventory, DirInventorySource, StructureCounts};
 use crate::commands::context::CheckContext;
 use crate::config::{Config, ScannerConfig, StructureConfig};
 use crate::project::ProjectPaths;
@@ -47,8 +47,10 @@ fn scan_inventory_drops_scanner_excluded_children() {
     let config = config_with(&["**/*.gen"], false);
     let ctx = context_rooted_at(dir.path(), &config);
 
-    let dir_stats = scan_dir_inventory(&ctx, &dir.path().join("pkg"), Path::new("pkg")).unwrap();
-    let stats = dir_stats.get(Path::new("pkg")).expect("pkg survives scan");
+    let dir_tree = scan_dir_inventory(&ctx, &dir.path().join("pkg"), Path::new("pkg")).unwrap();
+    let stats = dir_tree
+        .raw_stats(Path::new("pkg"))
+        .expect("pkg survives scan");
 
     assert_eq!(stats.files, vec![OsString::from("kept.rs")]);
     assert_eq!(stats.depth, 1);
@@ -64,8 +66,10 @@ fn scan_inventory_drops_gitignored_children() {
     let config = config_with(&[], true);
     let ctx = context_rooted_at(dir.path(), &config);
 
-    let dir_stats = scan_dir_inventory(&ctx, &dir.path().join("pkg"), Path::new("pkg")).unwrap();
-    let stats = dir_stats.get(Path::new("pkg")).expect("pkg survives scan");
+    let dir_tree = scan_dir_inventory(&ctx, &dir.path().join("pkg"), Path::new("pkg")).unwrap();
+    let stats = dir_tree
+        .raw_stats(Path::new("pkg"))
+        .expect("pkg survives scan");
 
     assert_eq!(stats.files, vec![OsString::from("kept.rs")]);
 }
@@ -78,13 +82,13 @@ fn scan_inventory_and_explain_classify_pruned_directory_as_excluded_from_scan() 
     let config = config_with(&["vendor/**"], false);
     let ctx = context_rooted_at(dir.path(), &config);
 
-    let dir_stats =
+    let dir_tree =
         scan_dir_inventory(&ctx, &dir.path().join("vendor"), Path::new("vendor")).unwrap();
-    assert!(!dir_stats.contains_key(Path::new("vendor")));
+    assert!(!dir_tree.contains(Path::new("vendor")));
 
     let explanation = ctx.structure_checker.as_ref().unwrap().explain(
         Path::new("vendor"),
-        DirInventorySource::ConfiguredScan(&dir_stats),
+        DirInventorySource::ConfiguredScan(&dir_tree),
     );
     assert_eq!(explanation.inventory, DirInventory::ExcludedFromScan);
 }
@@ -101,13 +105,25 @@ fn scan_inventory_and_explain_classify_empty_and_ignored_only_dirs_as_no_visible
     let checker = ctx.structure_checker.as_ref().unwrap();
 
     for name in ["empty", "logs"] {
-        let dir_stats = scan_dir_inventory(&ctx, &dir.path().join(name), Path::new(name)).unwrap();
-        assert!(dir_stats.contains_key(Path::new(name)));
+        let dir_tree = scan_dir_inventory(&ctx, &dir.path().join(name), Path::new(name)).unwrap();
+        assert!(dir_tree.contains(Path::new(name)));
         let explanation = checker.explain(
             Path::new(name),
-            DirInventorySource::ConfiguredScan(&dir_stats),
+            DirInventorySource::ConfiguredScan(&dir_tree),
         );
-        assert_eq!(explanation.inventory, DirInventory::NoVisibleFiles);
+        assert_eq!(
+            explanation.inventory,
+            DirInventory::NoVisibleFiles {
+                counts: StructureCounts {
+                    raw_file_count: 0,
+                    raw_dir_count: 0,
+                    effective_file_count: 0,
+                    effective_dir_count: 0,
+                },
+                omitted_no_file_dirs: Vec::new(),
+                omitted_from_dir_limits: true,
+            }
+        );
     }
 }
 
@@ -123,10 +139,10 @@ fn scan_inventory_and_explain_list_all_omitted_no_file_child_dirs_on_parent() {
     let config = config_with(&[], true);
     let ctx = context_rooted_at(dir.path(), &config);
 
-    let dir_stats = scan_dir_inventory(&ctx, &dir.path().join("pkg"), Path::new("pkg")).unwrap();
+    let dir_tree = scan_dir_inventory(&ctx, &dir.path().join("pkg"), Path::new("pkg")).unwrap();
     let explanation = ctx.structure_checker.as_ref().unwrap().explain(
         Path::new("pkg"),
-        DirInventorySource::ConfiguredScan(&dir_stats),
+        DirInventorySource::ConfiguredScan(&dir_tree),
     );
 
     match explanation.inventory {
@@ -154,8 +170,8 @@ fn scan_inventory_outside_config_root_scans_directory_as_own_root() {
     let ctx = context_rooted_at(&project, &config);
     let logical = ctx.project_paths().logical(&outside);
 
-    let dir_stats = scan_dir_inventory(&ctx, &outside, &logical).unwrap();
-    let stats = dir_stats.get(&logical).expect("outside dir scanned");
+    let dir_tree = scan_dir_inventory(&ctx, &outside, &logical).unwrap();
+    let stats = dir_tree.raw_stats(&logical).expect("outside dir scanned");
 
     assert_eq!(stats.files, vec![OsString::from("file.rs")]);
 }
@@ -171,12 +187,24 @@ fn scan_inventory_outside_config_root_reports_empty_directory_as_no_visible_file
     let ctx = context_rooted_at(&project, &config);
     let logical = ctx.project_paths().logical(&outside);
 
-    let dir_stats = scan_dir_inventory(&ctx, &outside, &logical).unwrap();
+    let dir_tree = scan_dir_inventory(&ctx, &outside, &logical).unwrap();
     let explanation = ctx
         .structure_checker
         .as_ref()
         .unwrap()
-        .explain(&logical, DirInventorySource::ConfiguredScan(&dir_stats));
+        .explain(&logical, DirInventorySource::ConfiguredScan(&dir_tree));
 
-    assert_eq!(explanation.inventory, DirInventory::NoVisibleFiles);
+    assert_eq!(
+        explanation.inventory,
+        DirInventory::NoVisibleFiles {
+            counts: StructureCounts {
+                raw_file_count: 0,
+                raw_dir_count: 0,
+                effective_file_count: 0,
+                effective_dir_count: 0,
+            },
+            omitted_no_file_dirs: Vec::new(),
+            omitted_from_dir_limits: false,
+        }
+    );
 }

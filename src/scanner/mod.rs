@@ -17,7 +17,7 @@ pub use structure_config::TestConfigParams;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::checker::{DirStats, StructureViolation};
+use crate::checker::{DirStats, InvalidDirTreeError, ScannedDirTree, StructureViolation};
 use crate::error::Result;
 use crate::project::{ProjectPaths, UNROOTED_PROJECT_PATHS};
 
@@ -40,6 +40,14 @@ impl ScanResult {
         self.files.extend(other.files);
         self.dir_stats.extend(other.dir_stats);
         self.allowlist_violations.extend(other.allowlist_violations);
+    }
+
+    /// Build a validated [`ScannedDirTree`] from the collected raw directory inventory.
+    ///
+    /// # Errors
+    /// Returns [`InvalidDirTreeError`] if `dir_stats` violates parent/child closure.
+    pub fn to_dir_tree(&self) -> std::result::Result<ScannedDirTree, InvalidDirTreeError> {
+        ScannedDirTree::try_from_dir_stats(&self.dir_stats)
     }
 
     /// Rebase paths used for rules, output, and persistent identity to the configuration root.

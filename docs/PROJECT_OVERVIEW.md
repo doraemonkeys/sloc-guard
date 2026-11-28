@@ -21,7 +21,7 @@ Rust CLI tool | Clap v4 | TOML config | Exit: 0=pass, 1=threshold exceeded, 2=co
 | `language/registry` | `LanguageRegistry`, `Language`, `CommentSyntax` - predefined + custom via [languages.<name>] config |
 | `counter/*` | `CommentDetector`, `SlocCounter` → `CountResult{Stats, IgnoredFile}`, inline ignore directives |
 | `scanner/*` | `FileScanner` trait (`scan()`, `scan_with_structure()`); `ScanResult`, `AllowlistRule`, `StructureScanConfig`; `directory.rs`: `DirectoryScanner` (walkdir + optional .gitignore via `ignore` crate, consistent `directory_pruner` pruning); `structure_scan.rs`: `StructureScanState` (raw directory inventory + immediate allow/deny checks); `composite.rs`: `CompositeScanner` (gitignore-aware/regular fallback), `scan_files()`; `filter.rs`: `GlobFilter` |
-| `checker/*` | `Checker` trait; `result.rs`: `CheckResult` enum; `threshold.rs`: `ThresholdChecker` with pre-indexed extension lookup; `explain.rs`: `ContentExplanation`, `StructureExplanation` for rule chain debugging; `structure/`: `StructureChecker` (split into `builder.rs`, `compiled_rules.rs`, `tree.rs` O(D) no-visible-file dir pruning, `validation.rs`, `violation.rs`) |
+| `checker/*` | `Checker` trait; `result.rs`: `CheckResult` enum; `threshold.rs`: `ThresholdChecker` with pre-indexed extension lookup; `explain.rs`: `ContentExplanation`, `StructureExplanation` for rule chain debugging; `structure/`: `StructureChecker` (split into `builder.rs`, `compiled_rules.rs`, `tree.rs` validated `ScannedDirTree` with O(D) no-visible-file dir pruning, `validation.rs`, `violation.rs`) |
 | `git/diff` | `GitDiff` - gix-based diff between committed trees (`--diff ref` or `--diff base..target` for explicit range) and staged files detection (`--staged` mode); `GitContext` - current commit hash and branch for trend entries |
 | `baseline`/`cache` | `Baseline` (Content/Structure entries), `Cache` (mtime+size validation, file locking for concurrent access) |
 | `state` | Project root + state paths: `discover_project_root()` (walks up to find `.git/` or `.sloc-guard.toml`), `detect_state_dir()` → `.git/sloc-guard/` (git repo) or `.sloc-guard/` (fallback); `cache_path()` / `history_path()` live under the state dir; `baseline_path()` defaults to `<project_root>/.sloc-guard-baseline.json`; file locking utilities (`try_lock_exclusive_with_timeout`, `try_lock_shared_with_timeout`) for concurrent access protection; timestamp utilities (`current_unix_timestamp`, `try_current_unix_timestamp`) |
@@ -70,6 +70,7 @@ ViolationCategory::Content | Structure { violation_type, triggering_rule }
 // Structure checking (scan records raw child inventory per directory; StructureChecker
 // omits subtrees with no visible files and derives effective counts via global ∪ winning-rule count_exclude)
 DirStats { files, dirs, depth }
+ScannedDirTree   // validated child-closed directory tree with precomputed populated set; built via ScanResult::to_dir_tree()
 StructureCheckReport { violations, active_dir_count, omitted_no_file_dir_count }
 ViolationType::FileCount | DirCount | MaxDepth | DisallowedFile | DisallowedDirectory | DeniedFile { pattern_or_extension } | DeniedDirectory { pattern } | NamingConvention { expected_pattern } | MissingSibling { expected_sibling_pattern } | GroupIncomplete { group_patterns, missing_patterns }
 StructureViolation { path, violation_type, actual, limit, is_warning, override_reason, triggering_rule_pattern }
@@ -84,8 +85,8 @@ CountExcludeSource::Global | Rule { index, scope }
 CountExcludePattern { pattern, source, hits: Option<CountExcludeHits> }
 CountExcludeHits { files, dirs }
 StructureCounts { raw_file_count, raw_dir_count, effective_file_count, effective_dir_count }
-DirInventorySource::ConfiguredScan(&HashMap<PathBuf, DirStats>) | NotScanned   // explain input
-DirInventory::ConfiguredScan { counts, omitted_no_file_dirs } | NoVisibleFiles | ExcludedFromScan | NotScanned   // explain output; JSON "basis" tag
+DirInventorySource::ConfiguredScan(&ScannedDirTree) | NotScanned   // explain input
+DirInventory::ConfiguredScan { counts, omitted_no_file_dirs } | NoVisibleFiles { counts, omitted_no_file_dirs, omitted_from_dir_limits } | ExcludedFromScan | NotScanned   // explain output; JSON "basis" tag
 StructureExplanation { path, matched_rule, effective_max_files, effective_max_dirs, effective_max_depth, warn_threshold, count_exclude, inventory, rule_chain }
 
 // Config Error Types
@@ -180,7 +181,7 @@ CLI args → load_config() → [if --extends-policy=offline] use cache only, err
 → [if --baseline] load_baseline() | [if --diff] filter changed files
 → get_skip_settings_for_path() → per-file skip_comments/skip_blank
 → process_file_with_cache(ctx.file_reader) → ThresholdChecker::check() → CheckResult (parallel)
-→ [if !--files] StructureChecker::check_with_report(&scan_result.dir_stats) → StructureCheckReport (omits no-visible-file subtrees, applies count_exclude, no extra traversal)
+→ [if !--files] scan_result.to_dir_tree() → StructureChecker::check_with_report(&dir_tree) → StructureCheckReport (omits no-visible-file subtrees, applies count_exclude, no extra traversal)
 → merge allowlist_violations from ScanResult
 → [if baseline] mark Grandfathered | [if --update-baseline] save violations to baseline
 → [if --suggest] generate_split_suggestions()

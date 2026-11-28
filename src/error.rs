@@ -157,6 +157,10 @@ pub enum SlocGuardError {
         expected: String,
         actual: String,
     },
+
+    /// Scanned directory inventory failed tree-closure validation.
+    #[error("{0}")]
+    InvalidDirTree(String),
 }
 
 /// Format a chain of config sources for display.
@@ -258,6 +262,7 @@ impl SlocGuardError {
             Self::JsonSerialize(_) => "JSON",
             Self::Git(_) | Self::GitRepoNotFound(_) => "Git",
             Self::RemoteConfigHashMismatch { .. } => "RemoteConfig",
+            Self::InvalidDirTree(_) => "Structure",
         }
     }
 
@@ -283,7 +288,10 @@ impl SlocGuardError {
                 (None, None) => source.to_string(),
             },
             Self::JsonSerialize(e) => e.to_string(),
-            Self::Config(msg) | Self::Git(msg) | Self::GitRepoNotFound(msg) => msg.clone(),
+            Self::Config(msg)
+            | Self::Git(msg)
+            | Self::GitRepoNotFound(msg)
+            | Self::InvalidDirTree(msg) => msg.clone(),
             Self::RemoteConfigHashMismatch { url, .. } => format!("hash mismatch for {url}"),
             Self::CircularExtends { chain } => format!("circular extends: {}", format_chain(chain)),
             Self::ExtendsTooDeep { depth, max, .. } => {
@@ -383,6 +391,9 @@ impl SlocGuardError {
                 Some("Check the expected type in the config documentation")
             }
             Self::Semantic { suggestion, .. } => suggestion.as_deref(),
+            Self::InvalidDirTree(_) => Some(
+                "Ensure every child directory listed in DirStats::dirs also has an entry in the scanned directory tree",
+            ),
         }
     }
 

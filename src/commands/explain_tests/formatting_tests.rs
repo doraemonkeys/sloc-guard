@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::checker::{DirInventorySource, DirStats};
+use crate::checker::{DirInventorySource, DirStats, ScannedDirTree};
 use crate::cli::ExplainFormat;
 use crate::config::{Config, ContentConfig, ContentRule, StructureConfig, StructureRule};
 
@@ -382,7 +382,7 @@ fn count_exclude_config() -> StructureConfig {
     }
 }
 
-fn count_exclude_inventory() -> HashMap<PathBuf, DirStats> {
+fn count_exclude_inventory() -> ScannedDirTree {
     let mut tree = HashMap::new();
     tree.insert(
         PathBuf::from("src/api"),
@@ -400,7 +400,7 @@ fn count_exclude_inventory() -> HashMap<PathBuf, DirStats> {
             depth: 3,
         },
     );
-    tree
+    ScannedDirTree::try_from(tree).unwrap()
 }
 
 #[test]
@@ -492,11 +492,28 @@ fn format_structure_json_distinguishes_not_scanned_from_no_hits() {
 
 #[test]
 fn format_structure_text_labels_no_visible_files_directory() {
-    // With max_files only (no max_dirs/max_depth): mentions allow/deny policies, omits max_dirs/max_depth hint.
+    // With max_files only (no max_dirs/max_depth): preserves raw->effective 0 counts,
+    // mentions allow/deny policies, and omits max_dirs/max_depth hint.
     let files_only_checker =
         crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
-    let mut empty_tree = HashMap::new();
-    empty_tree.insert(PathBuf::from("src/api"), DirStats::default());
+    let mut empty_raw = HashMap::new();
+    empty_raw.insert(
+        PathBuf::from("src"),
+        DirStats {
+            files: Vec::new(),
+            dirs: vec!["api".into()],
+            depth: 1,
+        },
+    );
+    empty_raw.insert(
+        PathBuf::from("src/api"),
+        DirStats {
+            files: Vec::new(),
+            dirs: Vec::new(),
+            depth: 2,
+        },
+    );
+    let empty_tree = ScannedDirTree::try_from(&empty_raw).unwrap();
 
     let explanation = files_only_checker.explain(
         &PathBuf::from("src/api"),
@@ -504,13 +521,17 @@ fn format_structure_text_labels_no_visible_files_directory() {
     );
     let output = format_structure_explanation(&explanation, ExplainFormat::Text).unwrap();
 
-    assert!(output.contains("Counts:  omitted - no visible files in directory subtree"));
-    assert!(output.contains("directory allow/deny policies still apply"));
+    assert!(output.contains(
+        "Counts:  files=0 raw -> 0 effective, dirs=0 raw -> 0 effective (no visible files in subtree)"
+    ));
+    assert!(output.contains(
+        "Note:    no visible files in directory subtree (directory allow/deny policies still apply)"
+    ));
     assert!(!output.contains("max_dirs/max_depth"));
-    assert!(!output.contains("raw ->"));
     assert!(!output.contains("excluded:"));
 
-    // With finite max_dirs: mentions max_dirs/max_depth and .gitkeep hint as well.
+    // With finite max_dirs (inherited via parent `src` or global): mentions max_dirs/max_depth
+    // and `.gitkeep` (or another permitted file) hint.
     let mut dir_limit_cfg = count_exclude_config();
     dir_limit_cfg.max_dirs = Some(5);
     let dir_limit_checker = crate::checker::StructureChecker::new(&dir_limit_cfg).unwrap();
@@ -522,24 +543,58 @@ fn format_structure_text_labels_no_visible_files_directory() {
 
     assert!(dir_output.contains("skipped for max_dirs/max_depth"));
     assert!(dir_output.contains("directory allow/deny policies still apply"));
-    assert!(dir_output.contains("add .gitkeep to include"));
+    assert!(dir_output.contains("add .gitkeep or another permitted file to include"));
+
+    // Empty parent directory with empty child dirs surfaces raw_dir_count, omitted child names,
+    // and clarifies that leaf directories need files.
+    let parent_explanation = dir_limit_checker.explain(
+        &PathBuf::from("src"),
+        DirInventorySource::ConfiguredScan(&empty_tree),
+    );
+    let parent_output =
+        format_structure_explanation(&parent_explanation, ExplainFormat::Text).unwrap();
+    assert!(parent_output.contains(
+        "Counts:  files=0 raw -> 0 effective, dirs=1 raw -> 0 effective (1 with no visible files omitted; no visible files in subtree)"
+    ));
+    assert!(parent_output.contains("Omitted (no visible files): api/"));
+    assert!(parent_output.contains("in leaf directories to include"));
 }
 
 #[test]
 fn format_structure_json_labels_no_visible_files_directory() {
-    let checker = crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
-    let mut empty_tree = HashMap::new();
-    empty_tree.insert(PathBuf::from("src/api"), DirStats::default());
+    let mut cfg = count_exclude_config();
+    cfg.max_dirs = Some(5);
+    let checker = crate::checker::StructureChecker::new(&cfg).unwrap();
+    let mut empty_raw = HashMap::new();
+    empty_raw.insert(
+        PathBuf::from("src"),
+        DirStats {
+            files: Vec::new(),
+            dirs: vec!["beta".into(), "alpha".into()],
+            depth: 1,
+        },
+    );
+    empty_raw.insert(PathBuf::from("src/beta"), DirStats::default());
+    empty_raw.insert(PathBuf::from("src/alpha"), DirStats::default());
+    let empty_tree = ScannedDirTree::try_from(empty_raw).unwrap();
 
     let explanation = checker.explain(
-        &PathBuf::from("src/api"),
+        &PathBuf::from("src"),
         DirInventorySource::ConfiguredScan(&empty_tree),
     );
     let output = format_structure_explanation(&explanation, ExplainFormat::Json).unwrap();
 
     let parsed: serde_json::Value = serde_json::from_str(&output).expect("Invalid JSON output");
     assert_eq!(parsed["inventory"]["basis"], "no_visible_files");
-    assert!(parsed["inventory"].get("counts").is_none());
+    assert_eq!(parsed["inventory"]["counts"]["raw_file_count"], 0);
+    assert_eq!(parsed["inventory"]["counts"]["raw_dir_count"], 2);
+    assert_eq!(parsed["inventory"]["counts"]["effective_file_count"], 0);
+    assert_eq!(parsed["inventory"]["counts"]["effective_dir_count"], 0);
+    assert_eq!(
+        parsed["inventory"]["omitted_no_file_dirs"],
+        serde_json::json!(["alpha", "beta"])
+    );
+    assert_eq!(parsed["inventory"]["omitted_from_dir_limits"], true);
     assert!(parsed["count_exclude"][0].get("hits").is_none());
 }
 
@@ -547,8 +602,8 @@ fn format_structure_json_labels_no_visible_files_directory() {
 fn format_structure_text_and_json_surface_omitted_no_file_child_dirs() {
     let checker = crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
 
-    let mut one_omitted = HashMap::new();
-    one_omitted.insert(
+    let mut one_omitted_raw = HashMap::new();
+    one_omitted_raw.insert(
         PathBuf::from("src"),
         DirStats {
             files: vec!["a.rs".into()],
@@ -556,7 +611,7 @@ fn format_structure_text_and_json_surface_omitted_no_file_child_dirs() {
             depth: 1,
         },
     );
-    one_omitted.insert(
+    one_omitted_raw.insert(
         PathBuf::from("src/sub"),
         DirStats {
             files: vec!["mod.rs".into()],
@@ -564,7 +619,8 @@ fn format_structure_text_and_json_surface_omitted_no_file_child_dirs() {
             depth: 2,
         },
     );
-    one_omitted.insert(PathBuf::from("src/empty_one"), DirStats::default());
+    one_omitted_raw.insert(PathBuf::from("src/empty_one"), DirStats::default());
+    let one_omitted = ScannedDirTree::try_from(&one_omitted_raw).unwrap();
 
     let out_one = format_structure_explanation(
         &checker.explain(
@@ -578,13 +634,14 @@ fn format_structure_text_and_json_surface_omitted_no_file_child_dirs() {
     assert!(out_one.contains("Omitted (no visible files): empty_one/"));
     assert!(out_one.contains("scanner excludes + gitignore + no-visible-file dir pruning"));
 
-    let mut two_omitted = one_omitted;
-    two_omitted
+    let mut two_omitted_raw = one_omitted_raw;
+    two_omitted_raw
         .get_mut(&PathBuf::from("src"))
         .unwrap()
         .dirs
         .push("logs".into());
-    two_omitted.insert(PathBuf::from("src/logs"), DirStats::default());
+    two_omitted_raw.insert(PathBuf::from("src/logs"), DirStats::default());
+    let two_omitted = ScannedDirTree::try_from(two_omitted_raw).unwrap();
 
     let out_two = format_structure_explanation(
         &checker.explain(
@@ -618,7 +675,7 @@ fn format_structure_text_and_json_surface_omitted_no_file_child_dirs() {
 #[test]
 fn format_structure_text_labels_directory_excluded_from_scan() {
     let checker = crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
-    let empty_scan: HashMap<PathBuf, DirStats> = HashMap::new();
+    let empty_scan = ScannedDirTree::empty();
 
     let explanation = checker.explain(
         &PathBuf::from("src/api"),
@@ -635,7 +692,7 @@ fn format_structure_text_labels_directory_excluded_from_scan() {
 #[test]
 fn format_structure_json_labels_directory_excluded_from_scan() {
     let checker = crate::checker::StructureChecker::new(&count_exclude_config()).unwrap();
-    let empty_scan: HashMap<PathBuf, DirStats> = HashMap::new();
+    let empty_scan = ScannedDirTree::empty();
 
     let explanation = checker.explain(
         &PathBuf::from("src/api"),

@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -164,8 +163,8 @@ pub struct StructureCounts {
 /// configuration and is labeled, not resolved, in the output.
 #[derive(Debug, Clone, Copy)]
 pub enum DirInventorySource<'a> {
-    /// Complete raw directory tree produced by the config-driven scan.
-    ConfiguredScan(&'a HashMap<PathBuf, super::DirStats>),
+    /// Complete validated directory tree produced by the config-driven scan.
+    ConfiguredScan(&'a super::ScannedDirTree),
     /// No scan was performed; counts and per-pattern hits are unknowable.
     NotScanned,
 }
@@ -177,7 +176,7 @@ pub enum DirInventorySource<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "basis", rename_all = "snake_case")]
 pub enum DirInventory {
-    /// Counts measured from the config-driven scan's raw tree.
+    /// Counts measured from the config-driven scan's validated directory tree.
     ConfiguredScan {
         counts: StructureCounts,
         /// Sorted names of immediate child directories omitted from directory
@@ -186,8 +185,18 @@ pub enum DirInventory {
     },
     /// Directory subtree contains no visible regular files, so `check` omits
     /// it from `max_dirs`/`max_depth` limits (directory allow/deny policies
-    /// still apply).
-    NoVisibleFiles,
+    /// still apply). Raw scanned child counts and immediate child directory
+    /// names are preserved for diagnostics.
+    NoVisibleFiles {
+        counts: StructureCounts,
+        /// Sorted names of immediate child directories (all of which also
+        /// contain no visible regular files in their subtrees).
+        omitted_no_file_dirs: Vec<String>,
+        /// Whether a finite `max_dirs` or `max_depth` limit applies to this
+        /// directory (or `max_dirs` applies to its scanned parent), meaning
+        /// omission affects directory/depth limit enforcement.
+        omitted_from_dir_limits: bool,
+    },
     /// The config-driven scan excludes this directory; `check` does not
     /// evaluate limits for it under this configuration.
     ExcludedFromScan,

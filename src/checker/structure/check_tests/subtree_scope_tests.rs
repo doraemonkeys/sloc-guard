@@ -21,7 +21,7 @@ fn subtree_scope_limits_apply_to_base_and_descendants() {
     stats.insert(PathBuf::from("src/nested"), dir_stats(3, 0, 2));
     stats.insert(PathBuf::from("other"), dir_stats(3, 0, 1));
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     let violating_paths: Vec<_> = violations.iter().map(|v| v.path.clone()).collect();
     assert_eq!(
         violating_paths,
@@ -41,7 +41,7 @@ fn subtree_scope_does_not_match_sibling_name_prefix() {
     stats.insert(PathBuf::from("src2"), dir_stats(10, 0, 1));
     stats.insert(PathBuf::from("srcx/deep"), dir_stats(10, 0, 2));
 
-    assert!(checker.check(&stats).is_empty());
+    assert!(checker.check(&dir_tree(stats)).is_empty());
 }
 
 #[test]
@@ -58,7 +58,7 @@ fn subtree_scope_with_brace_alternation_covers_both_roots() {
     stats.insert(PathBuf::from("web/test/fixtures"), dir_stats(3, 0, 3));
     stats.insert(PathBuf::from("web/docs"), dir_stats(3, 0, 2));
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     let violating_paths: Vec<_> = violations.iter().map(|v| v.path.clone()).collect();
     assert_eq!(
         violating_paths,
@@ -83,7 +83,7 @@ fn star_subtree_scope_does_not_cover_config_root() {
     stats.insert(PathBuf::from("top"), dir_stats(3, 0, 1));
     stats.insert(PathBuf::from("top/nested"), dir_stats(3, 0, 2));
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     let violating_paths: Vec<_> = violations.iter().map(|v| v.path.clone()).collect();
     assert_eq!(
         violating_paths,
@@ -107,7 +107,7 @@ fn subtree_scope_participates_in_last_match_wins() {
     stats.insert(PathBuf::from("src/generated/protos"), dir_stats(50, 0, 3));
     stats.insert(PathBuf::from("src/lib"), dir_stats(50, 0, 2));
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].path, PathBuf::from("src/lib"));
 }
@@ -131,7 +131,7 @@ fn subtree_scope_relative_depth_anchors_at_base_directory() {
     // The base directory itself sits at relative depth 0.
     stats.insert(PathBuf::from("src/features"), dir_stats(1, 0, 2));
 
-    let violations = checker.check(&stats);
+    let violations = checker.check(&dir_tree(stats));
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].path, PathBuf::from("src/features/auth/api"));
     assert_eq!(violations[0].actual, 2);

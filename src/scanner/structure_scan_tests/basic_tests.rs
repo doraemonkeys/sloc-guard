@@ -292,7 +292,7 @@ fn count_excluded_file_is_exempt_from_quota_but_not_from_policy() {
         ..Default::default()
     };
     let checker = crate::checker::StructureChecker::new(&structure_config).unwrap();
-    let violations = checker.check(&result.dir_stats);
+    let violations = checker.check(&result.to_dir_tree().unwrap());
     assert!(violations.is_empty());
 }
 

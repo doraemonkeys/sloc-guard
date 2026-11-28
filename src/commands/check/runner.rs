@@ -335,7 +335,8 @@ pub fn run_check_with_context(opts: &CheckOptions<'_>) -> crate::Result<i32> {
         && let Some(ref structure_checker) = ctx.structure_checker
         && structure_checker.is_enabled()
     {
-        let report = structure_checker.check_with_report(&scan_result.dir_stats);
+        let dir_tree = scan_result.to_dir_tree()?;
+        let report = structure_checker.check_with_report(&dir_tree);
         let structure_results: Vec<_> = report
             .violations
             .iter()
@@ -480,12 +481,12 @@ impl OmittedDirsNotice {
     #[must_use]
     pub const fn suggestion(self) -> Option<&'static str> {
         match self {
-            Self::ZeroActive { omitted_paths: 1 } => {
-                Some("Add .gitkeep to keep an intentional empty directory counted")
-            }
-            Self::ZeroActive { .. } => {
-                Some("Add .gitkeep to keep intentional empty directories counted")
-            }
+            Self::ZeroActive { omitted_paths: 1 } => Some(
+                "Add .gitkeep (or another permitted file) to keep an intentional empty directory counted",
+            ),
+            Self::ZeroActive { .. } => Some(
+                "Add .gitkeep (or another permitted file) to keep intentional empty directories counted",
+            ),
             Self::Verbose { .. } => None,
         }
     }

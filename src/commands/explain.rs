@@ -1,13 +1,12 @@
-use std::collections::HashMap;
 use std::fmt::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::checker::{
     ContentExplanation, ContentRuleMatch, CountExcludeSource, DirInventory, DirInventorySource,
-    DirStats, MatchStatus, StructureExplanation, StructureRuleMatch, WarnAtSource,
+    MatchStatus, ScannedDirTree, StructureExplanation, StructureRuleMatch, WarnAtSource,
 };
 use crate::cli::{Cli, ExplainArgs, ExplainFormat};
-use crate::config::{FetchPolicy, UNLIMITED};
+use crate::config::FetchPolicy;
 use crate::error::SlocGuardError;
 use crate::project::ProjectPaths;
 use crate::{EXIT_CONFIG_ERROR, EXIT_SUCCESS};
@@ -87,11 +86,9 @@ pub(crate) fn run_explain_impl(args: &ExplainArgs, cli: &Cli) -> crate::Result<(
     } else if path.is_dir() {
         match ctx.structure_checker.as_ref() {
             Some(checker) if checker.is_enabled() => {
-                let dir_stats = scan_dir_inventory(&ctx, path, &logical_path)?;
-                let explanation = checker.explain(
-                    &logical_path,
-                    DirInventorySource::ConfiguredScan(&dir_stats),
-                );
+                let dir_tree = scan_dir_inventory(&ctx, path, &logical_path)?;
+                let explanation =
+                    checker.explain(&logical_path, DirInventorySource::ConfiguredScan(&dir_tree));
                 println!(
                     "{}",
                     format_structure_explanation(&explanation, args.format)?
@@ -181,7 +178,7 @@ fn scan_dir_inventory(
     ctx: &CheckContext,
     path: &Path,
     logical_path: &Path,
-) -> crate::Result<HashMap<PathBuf, DirStats>> {
+) -> crate::Result<ScannedDirTree> {
     let scan_root = if logical_path.is_absolute() || logical_path.starts_with("..") {
         path.to_path_buf()
     } else {
@@ -191,7 +188,7 @@ fn scan_dir_inventory(
         .scanner
         .scan_all_with_structure(&[scan_root], ctx.structure_scan_config.as_ref())?;
     scan_result.rebase_logical_paths(ctx.project_paths());
-    Ok(scan_result.dir_stats)
+    Ok(scan_result.to_dir_tree()?)
 }
 
 fn format_content_explanation(
@@ -351,58 +348,7 @@ fn format_structure_text(exp: &StructureExplanation) -> String {
     );
     let _ = writeln!(output, "  Warn at: {:.0}%", exp.warn_threshold * 100.0);
 
-    match &exp.inventory {
-        DirInventory::ConfiguredScan {
-            counts,
-            omitted_no_file_dirs,
-        } => {
-            let omitted_suffix = match omitted_no_file_dirs.len() {
-                0 => String::new(),
-                count => format!(" ({count} with no visible files omitted)"),
-            };
-            let _ = writeln!(
-                output,
-                "  Counts:  files={} raw -> {} effective, dirs={} raw -> {} effective{omitted_suffix}",
-                counts.raw_file_count,
-                counts.effective_file_count,
-                counts.raw_dir_count,
-                counts.effective_dir_count
-            );
-            if !omitted_no_file_dirs.is_empty() {
-                let rendered: Vec<String> = omitted_no_file_dirs
-                    .iter()
-                    .map(|dir| format!("{dir}/"))
-                    .collect();
-                let _ = writeln!(
-                    output,
-                    "  Omitted (no visible files): {}",
-                    rendered.join(", ")
-                );
-            }
-            output.push_str(
-                "  Note:    counts reflect the configured scan (scanner excludes + gitignore + no-visible-file dir pruning); check-time CLI flags such as --exclude are not visible here\n",
-            );
-        }
-        DirInventory::NoVisibleFiles => {
-            let has_dir_or_depth = exp.effective_max_dirs.is_some_and(|v| v != UNLIMITED)
-                || exp.effective_max_depth.is_some_and(|v| v != UNLIMITED);
-            if has_dir_or_depth {
-                output.push_str(
-                    "  Counts:  omitted - no visible files in directory subtree (skipped for max_dirs/max_depth; directory allow/deny policies still apply; add .gitkeep to include)\n",
-                );
-            } else {
-                output.push_str(
-                    "  Counts:  omitted - no visible files in directory subtree (directory allow/deny policies still apply)\n",
-                );
-            }
-        }
-        DirInventory::ExcludedFromScan => {
-            output.push_str(
-                "  Counts:  unavailable - the configured scan excludes this directory, so check does not evaluate its limits\n",
-            );
-        }
-        DirInventory::NotScanned => {}
-    }
+    format_inventory_section(&exp.inventory, &mut output);
 
     if let Some(reason) = &exp.override_reason {
         let _ = writeln!(output, "  Reason:  {reason}");
@@ -444,6 +390,84 @@ fn format_structure_text(exp: &StructureExplanation) -> String {
     }
 
     output
+}
+
+/// Render the scanned child inventory lines (counts, omitted subdirs, and scope note).
+fn format_inventory_section(inventory: &DirInventory, output: &mut String) {
+    match inventory {
+        DirInventory::ConfiguredScan {
+            counts,
+            omitted_no_file_dirs,
+        } => {
+            let omitted_suffix = match omitted_no_file_dirs.len() {
+                0 => String::new(),
+                count => format!(" ({count} with no visible files omitted)"),
+            };
+            let _ = writeln!(
+                output,
+                "  Counts:  files={} raw -> {} effective, dirs={} raw -> {} effective{omitted_suffix}",
+                counts.raw_file_count,
+                counts.effective_file_count,
+                counts.raw_dir_count,
+                counts.effective_dir_count
+            );
+            format_omitted_dirs_line(omitted_no_file_dirs, output);
+            output.push_str(
+                "  Note:    counts reflect the configured scan (scanner excludes + gitignore + no-visible-file dir pruning); check-time CLI flags such as --exclude are not visible here\n",
+            );
+        }
+        DirInventory::NoVisibleFiles {
+            counts,
+            omitted_no_file_dirs,
+            omitted_from_dir_limits,
+        } => {
+            let suffix = match omitted_no_file_dirs.len() {
+                0 => " (no visible files in subtree)".to_string(),
+                count => {
+                    format!(" ({count} with no visible files omitted; no visible files in subtree)")
+                }
+            };
+            let _ = writeln!(
+                output,
+                "  Counts:  files={} raw -> {} effective, dirs={} raw -> {} effective{suffix}",
+                counts.raw_file_count,
+                counts.effective_file_count,
+                counts.raw_dir_count,
+                counts.effective_dir_count
+            );
+            format_omitted_dirs_line(omitted_no_file_dirs, output);
+            let note = if *omitted_from_dir_limits {
+                if omitted_no_file_dirs.is_empty() {
+                    "  Note:    skipped for max_dirs/max_depth; directory allow/deny policies still apply (add .gitkeep or another permitted file to include)\n"
+                } else {
+                    "  Note:    skipped for max_dirs/max_depth; directory allow/deny policies still apply (add .gitkeep or another permitted file in leaf directories to include)\n"
+                }
+            } else {
+                "  Note:    no visible files in directory subtree (directory allow/deny policies still apply)\n"
+            };
+            output.push_str(note);
+        }
+        DirInventory::ExcludedFromScan => {
+            output.push_str(
+                "  Counts:  unavailable - the configured scan excludes this directory, so check does not evaluate its limits\n",
+            );
+        }
+        DirInventory::NotScanned => {}
+    }
+}
+
+fn format_omitted_dirs_line(omitted_no_file_dirs: &[String], output: &mut String) {
+    if !omitted_no_file_dirs.is_empty() {
+        let rendered: Vec<String> = omitted_no_file_dirs
+            .iter()
+            .map(|dir| format!("{dir}/"))
+            .collect();
+        let _ = writeln!(
+            output,
+            "  Omitted (no visible files): {}",
+            rendered.join(", ")
+        );
+    }
 }
 
 /// Render the active count-exclusion patterns with provenance and hits.

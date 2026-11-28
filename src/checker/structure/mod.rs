@@ -25,13 +25,14 @@ use super::explain::{
     CountExcludeHits, CountExcludePattern, CountExcludeSource, DirInventory, DirInventorySource,
     MatchStatus, StructureCounts, StructureExplanation, StructureRuleCandidate, StructureRuleMatch,
 };
+pub use tree::{InvalidDirTreeError, ScannedDirTree};
 pub use violation::{DirStats, StructureViolation, ViolationType};
 
 use builder::{build_rules, build_sibling_rules};
 use compiled_rules::{
     CompiledCountExclude, CompiledSiblingRule, CompiledStructureRule, StructureLimits,
 };
-use tree::{StructureTree, parent_normalized};
+use tree::parent_normalized;
 use validation::{validate_allow_deny_mutual_exclusion, validate_limits, validate_sibling_rules};
 
 /// Result of evaluating directory structure limits against a raw scanned tree.
@@ -109,15 +110,24 @@ impl StructureChecker {
         matches!(limit, Some(v) if v != UNLIMITED)
     }
 
-    fn is_omitted_dir_affected_by_limits(&self, norm_path: &Path, path: &Path) -> bool {
+    fn is_omitted_dir_affected_by_limits(
+        &self,
+        tree: &ScannedDirTree,
+        norm_path: &Path,
+        path: &Path,
+        stats: &DirStats,
+    ) -> bool {
         let self_limits = self.resolve_limits(path);
-        if Self::has_finite_limit(self_limits.max_dirs)
-            || Self::has_finite_limit(self_limits.max_depth)
+        if Self::has_finite_limit(self_limits.max_depth)
+            || (!stats.dirs.is_empty() && Self::has_finite_limit(self_limits.max_dirs))
         {
             return true;
         }
         parent_normalized(norm_path)
-            .is_some_and(|parent| Self::has_finite_limit(self.resolve_limits(parent).max_dirs))
+            .and_then(|parent| tree.entry_normalized(parent))
+            .is_some_and(|(parent_path, _)| {
+                Self::has_finite_limit(self.resolve_limits(parent_path).max_dirs)
+            })
     }
 
     /// Get limits for a directory path.
@@ -175,27 +185,23 @@ impl StructureChecker {
         }
     }
 
-    /// Check directory stats against limits and return violations.
+    /// Check directory tree against limits and return violations.
     ///
     /// Subtrees containing no visible regular files are omitted from directory
-    /// limits (`max_dirs`, `max_depth`, and `max_files`). Effective file/dir
-    /// counts for active directories are derived from each directory's raw child
-    /// inventory by omitting no-visible-file subdirectories and applying the
-    /// union of global and winning-rule `count_exclude` patterns. Limits of
-    /// `-1` (UNLIMITED) are skipped.
+    /// and depth limits (`max_dirs`, `max_depth`). Effective file/dir counts for
+    /// active directories are derived from each directory's raw child inventory
+    /// by omitting no-visible-file subdirectories and applying the union of
+    /// global and winning-rule `count_exclude` patterns. Limits of `-1`
+    /// (UNLIMITED) are skipped.
     #[must_use]
-    pub fn check(&self, dir_stats: &HashMap<PathBuf, DirStats>) -> Vec<StructureViolation> {
-        self.check_with_report(dir_stats).violations
+    pub fn check(&self, tree: &ScannedDirTree) -> Vec<StructureViolation> {
+        self.check_with_report(tree).violations
     }
 
-    /// Check directory stats against limits and return violations together with
+    /// Check directory tree against limits and return violations together with
     /// active/omitted directory summary counts.
     #[must_use]
-    pub fn check_with_report(
-        &self,
-        dir_stats: &HashMap<PathBuf, DirStats>,
-    ) -> StructureCheckReport {
-        let tree = StructureTree::analyze(dir_stats);
+    pub fn check_with_report(&self, tree: &ScannedDirTree) -> StructureCheckReport {
         let mut violations = Vec::new();
 
         for (norm_path, path, stats) in tree.populated_entries() {
@@ -219,7 +225,9 @@ impl StructureChecker {
 
         let omitted_no_file_dir_count = tree
             .unpopulated_entries()
-            .filter(|&(norm_path, path)| self.is_omitted_dir_affected_by_limits(norm_path, path))
+            .filter(|&(norm_path, path, stats)| {
+                self.is_omitted_dir_affected_by_limits(tree, norm_path, path, stats)
+            })
             .count();
 
         // Sort by path for consistent output
@@ -695,10 +703,9 @@ impl StructureChecker {
 
         let mut count_exclude = self.build_count_exclude_entries(last_matching_rule_idx);
         let inventory = match inventory {
-            DirInventorySource::ConfiguredScan(dir_stats) => {
-                let tree = StructureTree::analyze(dir_stats);
+            DirInventorySource::ConfiguredScan(tree) => {
                 if let Some((_, stats)) = tree.entry(path) {
-                    if tree.is_populated(&normalized) {
+                    if tree.is_populated_normalized(&normalized) {
                         let (populated_dirs, omitted_no_file_dirs) =
                             tree.partition_child_dirs(&normalized, &stats.dirs);
                         Self::record_count_exclude_hits(
@@ -726,7 +733,20 @@ impl StructureChecker {
                             omitted_no_file_dirs,
                         }
                     } else {
-                        DirInventory::NoVisibleFiles
+                        let omitted_no_file_dirs =
+                            ScannedDirTree::sorted_child_dir_names(&stats.dirs);
+                        let omitted_from_dir_limits =
+                            self.is_omitted_dir_affected_by_limits(tree, &normalized, path, stats);
+                        DirInventory::NoVisibleFiles {
+                            counts: StructureCounts {
+                                raw_file_count: 0,
+                                raw_dir_count: stats.dirs.len(),
+                                effective_file_count: 0,
+                                effective_dir_count: 0,
+                            },
+                            omitted_no_file_dirs,
+                            omitted_from_dir_limits,
+                        }
                     }
                 } else {
                     DirInventory::ExcludedFromScan

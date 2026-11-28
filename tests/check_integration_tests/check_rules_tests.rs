@@ -254,6 +254,23 @@ fn check_all_empty_dirs_emits_zero_active_notice_in_text_mode_only() {
         .assert()
         .success()
         .stderr(predicate::str::contains("skipped").not());
+
+    // A single childless empty directory under `--max-dirs` only (no `--max-depth`)
+    // has 0 subdirectories anyway, so no misleading "skipped" notice is emitted.
+    fixture.create_dir("lone_empty");
+    sloc_guard!()
+        .current_dir(fixture.path())
+        .args([
+            "check",
+            "lone_empty",
+            "--no-config",
+            "--no-sloc-cache",
+            "--max-dirs",
+            "2",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("No visible files").not());
 }
 
 #[test]

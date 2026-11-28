@@ -590,7 +590,8 @@ pub struct StructureConfig {
     /// Global default limit for subdirectories per directory.
     /// Use `-1` for unlimited (no check), `0` for prohibited, `>0` for limit.
     /// Subdirectories whose subtrees contain no visible regular files are omitted
-    /// (add `.gitkeep` to keep an intentional empty directory counted).
+    /// (add `.gitkeep` or another file permitted by active allow/naming policies
+    /// to keep an intentional empty directory counted).
     #[serde(default)]
     pub max_dirs: Option<i64>,
 

@@ -31,6 +31,11 @@ fn dir_stats(file_count: usize, dir_count: usize, depth: usize) -> DirStats {
     }
 }
 
+/// Build a validated [`ScannedDirTree`] from a synthetic raw map in tests.
+fn dir_tree(stats: HashMap<PathBuf, DirStats>) -> ScannedDirTree {
+    ScannedDirTree::try_from(stats).expect("test directory tree must be child-closed")
+}
+
 /// Insert a directory entry along with populated stub entries for each synthetic
 /// child directory so tree-level no-visible-file pruning treats those children as active.
 fn insert_populated_dir(

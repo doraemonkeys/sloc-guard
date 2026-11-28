@@ -343,7 +343,9 @@ fn select_omitted_dirs_notice_handles_zero_active_and_populated_modes() {
     );
     assert_eq!(
         notice.suggestion(),
-        Some("Add .gitkeep to keep an intentional empty directory counted")
+        Some(
+            "Add .gitkeep (or another permitted file) to keep an intentional empty directory counted"
+        )
     );
 
     let zero_active_many = StructureCheckReport {
@@ -359,7 +361,9 @@ fn select_omitted_dirs_notice_handles_zero_active_and_populated_modes() {
     );
     assert_eq!(
         notice.suggestion(),
-        Some("Add .gitkeep to keep intentional empty directories counted")
+        Some(
+            "Add .gitkeep (or another permitted file) to keep intentional empty directories counted"
+        )
     );
 
     // Populated scan: silent without -v, surfaced under -v, suppressed by --quiet.
