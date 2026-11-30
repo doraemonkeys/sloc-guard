@@ -336,3 +336,26 @@ fn completely_empty_scan_root_produces_zero_active_dirs_in_checker() {
     assert_eq!(report.active_dir_count, 0);
     assert_eq!(report.omitted_no_file_dir_count, 3);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn non_utf8_subdirectory_scans_and_links_under_both_walkers() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let temp_dir = TempDir::new().unwrap();
+    let src = temp_dir.path().join("src");
+    let bad_dir = src.join(OsString::from_vec(b"bad\xff".to_vec()));
+    std::fs::create_dir_all(&bad_dir).unwrap();
+    std::fs::write(bad_dir.join("main.rs"), "fn main() {}\n").unwrap();
+
+    for use_gitignore in [false, true] {
+        let scanner = DirectoryScanner::with_gitignore(AcceptAllFilter, use_gitignore);
+        let result = scanner.scan_with_structure(temp_dir.path(), None).unwrap();
+
+        assert_eq!(result.files.len(), 1);
+        let dir_tree = result.into_dir_tree().unwrap();
+        assert_eq!(dir_tree.active_dir_count(), 3);
+        assert!(dir_tree.is_populated(&bad_dir));
+    }
+}

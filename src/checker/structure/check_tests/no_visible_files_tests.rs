@@ -913,3 +913,65 @@ fn scanned_dir_tree_equality_is_order_independent_and_compares_topology() {
     other_key.insert(PathBuf::from("app"), raw_dir(&["lib.rs"], &[], 1));
     assert_ne!(tree_a, ScannedDirTree::try_from(other_key).unwrap());
 }
+
+#[cfg(unix)]
+fn non_utf8_dir_name() -> OsString {
+    use std::os::unix::ffi::OsStringExt;
+
+    OsString::from_vec(b"bad\xff".to_vec())
+}
+
+#[cfg(windows)]
+fn non_utf8_dir_name() -> OsString {
+    use std::os::windows::ffi::OsStringExt;
+
+    OsString::from_wide(&[u16::from(b'b'), u16::from(b'a'), u16::from(b'd'), 0xD800])
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn scanned_dir_tree_links_non_utf8_child_directories_under_non_empty_parents() {
+    let bad_name = non_utf8_dir_name();
+
+    // Test both a relative parent (`src`, hits the no-backslash path on Unix) and a
+    // forward-slash root (`C:/`, hits the no-backslash `Cow::Owned` path on Windows too).
+    for parent_str in ["src", "C:/"] {
+        let parent = PathBuf::from(parent_str);
+        let child = parent.join(&bad_name);
+
+        let mut raw = HashMap::new();
+        raw.insert(
+            parent.clone(),
+            DirStats {
+                files: Vec::new(),
+                dirs: vec![bad_name.clone()],
+                depth: 1,
+            },
+        );
+        raw.insert(child.clone(), raw_dir(&["main.rs"], &[], 2));
+
+        let tree = ScannedDirTree::try_from(raw)
+            .expect("lossy-normalized non-UTF-8 child directory must link without error");
+        assert_eq!(tree.len(), 2);
+        assert_eq!(tree.active_dir_count(), 2);
+        assert!(tree.contains(&child));
+        assert!(tree.is_populated(&parent));
+        assert!(tree.is_populated(&child));
+    }
+}
+
+#[test]
+fn scanned_dir_tree_links_child_directories_with_trailing_separators() {
+    let mut raw = HashMap::new();
+    raw.insert(PathBuf::from("src"), raw_dir(&[], &[r"foo\", "bar/"], 1));
+    raw.insert(PathBuf::from(r"src/foo\"), raw_dir(&["a.rs"], &[], 2));
+    raw.insert(PathBuf::from("src/bar/"), raw_dir(&["b.rs"], &[], 2));
+
+    let tree = ScannedDirTree::try_from(raw)
+        .expect("trailing-separator child names must normalize identically to index keys");
+    assert_eq!(tree.len(), 3);
+    assert_eq!(tree.active_dir_count(), 3);
+    assert!(tree.is_populated(Path::new("src")));
+    assert!(tree.is_populated(Path::new("src/foo")));
+    assert!(tree.is_populated(Path::new("src/bar")));
+}

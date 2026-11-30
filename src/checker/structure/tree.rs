@@ -15,6 +15,7 @@
 //! breaking ancestry when `..` segments fold (e.g., `-c configs/foo.toml .` or
 //! `sloc-guard check ..`).
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -538,18 +539,24 @@ fn propagate_populated_upward(nodes: &mut [DirNode]) -> usize {
     nodes.iter().filter(|node| node.populated).count()
 }
 
-/// Child path in normalized path space without re-stripping leading `./` prefixes,
-/// normalizing Windows path separators to `/`.
+/// Child path in normalized path space matching [`normalize_for_matching`].
+///
+/// Retains a zero-allocation fast path when `norm_parent.join(name)` is already
+/// valid UTF-8 with normalized separators and no trailing slash; otherwise falls
+/// back to [`normalize_for_matching`] so non-UTF-8 bytes (`Cow::Owned` lossy
+/// conversion) and separator normalization stay identical to `index` insertion.
 fn child_normalized(norm_parent: &Path, name: &OsStr) -> PathBuf {
     if norm_parent.as_os_str().is_empty() {
         normalize_for_matching(Path::new(name))
     } else {
         let joined = norm_parent.join(name);
-        let joined_str = joined.to_string_lossy();
-        if joined_str.contains('\\') {
-            PathBuf::from(joined_str.replace('\\', "/"))
-        } else {
+        if matches!(
+            joined.to_string_lossy(),
+            Cow::Borrowed(s) if !s.contains('\\') && !s.ends_with('/')
+        ) {
             joined
+        } else {
+            normalize_for_matching(&joined)
         }
     }
 }
