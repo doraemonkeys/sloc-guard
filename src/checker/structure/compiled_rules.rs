@@ -67,9 +67,10 @@ impl CompiledCountExclude {
 
     /// Whether a logical child path (with explicit basename) is excluded from structure counting.
     pub(super) fn matches_with_basename(&self, logical_path: &Path, basename: &OsStr) -> bool {
-        !self
-            .matching_pattern_indices_with_basename(logical_path, basename)
-            .is_empty()
+        !self.is_empty()
+            && !self
+                .matching_pattern_indices_with_basename(logical_path, basename)
+                .is_empty()
     }
 }
 

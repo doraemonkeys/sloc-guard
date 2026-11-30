@@ -193,8 +193,10 @@ pub enum DirInventory {
         /// contain no visible regular files in their subtrees).
         omitted_no_file_dirs: Vec<String>,
         /// Whether a finite `max_dirs` or `max_depth` limit applies to this
-        /// directory (or `max_dirs` applies to its scanned parent), meaning
-        /// omission affects directory/depth limit enforcement.
+        /// directory (with at least one non-`count_exclude`d child for `max_dirs`,
+        /// or positive effective depth for `max_depth`) or `max_dirs` applies to
+        /// its scanned parent without excluding this directory via `count_exclude`,
+        /// meaning omission affects directory/depth limit enforcement.
         omitted_from_dir_limits: bool,
     },
     /// The config-driven scan excludes this directory; `check` does not

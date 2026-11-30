@@ -5,6 +5,7 @@ mod count_exclude_tests;
 mod depth_tests;
 mod limit_tests;
 mod no_visible_files_tests;
+mod omitted_count_exclude_tests;
 mod rule_priority_tests;
 mod sibling_tests;
 mod subtree_scope_tests;

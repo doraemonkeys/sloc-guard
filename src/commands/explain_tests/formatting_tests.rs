@@ -762,3 +762,48 @@ fn format_no_structure_limits_notice_distinguishes_global_policies_from_unconfig
             .contains("No structure rules configured.")
     );
 }
+
+#[test]
+fn format_structure_omits_gitkeep_hint_for_count_excluded_empty_dir() {
+    let cfg = StructureConfig {
+        max_dirs: Some(0),
+        count_exclude: vec!["cache".to_string()],
+        ..Default::default()
+    };
+    let checker = crate::checker::StructureChecker::new(&cfg).unwrap();
+
+    let mut raw = HashMap::new();
+    raw.insert(
+        PathBuf::from("."),
+        DirStats {
+            files: vec!["main.rs".into()],
+            dirs: vec!["cache".into()],
+            depth: 0,
+        },
+    );
+    raw.insert(
+        PathBuf::from("cache"),
+        DirStats {
+            files: Vec::new(),
+            dirs: Vec::new(),
+            depth: 1,
+        },
+    );
+    let tree = ScannedDirTree::try_from(raw).unwrap();
+
+    let explanation = checker.explain(
+        &PathBuf::from("cache"),
+        DirInventorySource::ConfiguredScan(&tree),
+    );
+    let text = format_structure_explanation(&explanation, ExplainFormat::Text).unwrap();
+    assert!(text.contains(
+        "Note:    no visible files in directory subtree (directory allow/deny policies still apply)"
+    ));
+    assert!(!text.contains(".gitkeep"));
+    assert!(!text.contains("skipped for max_dirs/max_depth"));
+
+    let json = format_structure_explanation(&explanation, ExplainFormat::Json).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed["inventory"]["basis"], "no_visible_files");
+    assert_eq!(parsed["inventory"]["omitted_from_dir_limits"], false);
+}

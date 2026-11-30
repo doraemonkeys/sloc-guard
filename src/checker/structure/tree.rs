@@ -18,7 +18,7 @@
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
@@ -53,6 +53,16 @@ impl From<InvalidDirTreeError> for SlocGuardError {
     }
 }
 
+/// In-tree parent edge retaining the slot in the parent's `DirStats::dirs`.
+///
+/// Storing `dir_slot` makes child-basename lookup O(1) without duplicating names,
+/// even after logical rebasing folds a child's path (e.g. `..` -> `.`).
+#[derive(Debug, Clone, Copy)]
+struct ParentLink {
+    node_id: usize,
+    dir_slot: usize,
+}
+
 #[derive(Debug, Clone)]
 struct DirNode {
     /// Display/matching path (physical prior to rebasing; logical afterwards).
@@ -63,7 +73,7 @@ struct DirNode {
     stats: DirStats,
     /// Validated in-tree parent derived from `DirStats::dirs` edges so subsequent
     /// logical rebasing cannot sever ancestry when paths fold across the config root.
-    parent: Option<usize>,
+    parent: Option<ParentLink>,
     /// Resolved child node indices corresponding 1-to-1 with [`DirStats::dirs`].
     child_nodes: Vec<usize>,
     /// `true` iff this directory or an in-tree descendant has at least one visible file.
@@ -109,8 +119,12 @@ impl PartialEq for ScannedDirTree {
             };
             let lhs = &self.nodes[lhs_id];
             let rhs = &other.nodes[rhs_id];
-            let lhs_parent = lhs.parent.map(|p| self.nodes[p].norm_path.as_path());
-            let rhs_parent = rhs.parent.map(|p| other.nodes[p].norm_path.as_path());
+            let lhs_parent = lhs
+                .parent
+                .map(|p| self.nodes[p.node_id].norm_path.as_path());
+            let rhs_parent = rhs
+                .parent
+                .map(|p| other.nodes[p.node_id].norm_path.as_path());
             lhs.path == rhs.path
                 && lhs.stats == rhs.stats
                 && lhs.populated == rhs.populated
@@ -237,10 +251,13 @@ impl ScannedDirTree {
             }
         }
         for parent_id in 0..compacted.len() {
-            for i in 0..compacted[parent_id].child_nodes.len() {
-                let child_id = compacted[parent_id].child_nodes[i];
+            for dir_slot in 0..compacted[parent_id].child_nodes.len() {
+                let child_id = compacted[parent_id].child_nodes[dir_slot];
                 if child_id != parent_id {
-                    compacted[child_id].parent = Some(parent_id);
+                    compacted[child_id].parent = Some(ParentLink {
+                        node_id: parent_id,
+                        dir_slot,
+                    });
                 }
             }
         }
@@ -310,11 +327,15 @@ impl ScannedDirTree {
         self.index.get(norm_path).map(|&id| self.entry(id))
     }
 
-    /// Return the normalized matching path of `node_id`'s validated in-tree parent, if any.
-    pub(super) fn parent_norm_path(&self, node_id: usize) -> Option<&Path> {
-        self.nodes[node_id]
-            .parent
-            .map(|parent_id| self.nodes[parent_id].norm_path.as_path())
+    /// Return `(parent_norm_path, child_basename)` for `node_id`'s validated
+    /// in-tree parent, if any.
+    pub(super) fn parent_norm_path_and_name(&self, node_id: usize) -> Option<(&Path, &OsStr)> {
+        let link = self.nodes[node_id].parent?;
+        let parent = &self.nodes[link.node_id];
+        Some((
+            parent.norm_path.as_path(),
+            parent.stats.dirs[link.dir_slot].as_os_str(),
+        ))
     }
 
     /// Iterate over all populated directories.
@@ -331,35 +352,46 @@ impl ScannedDirTree {
             .map(|id| self.entry(id))
     }
 
-    /// Partition a directory's immediate child directories into:
-    /// - populated `(basename, norm_path)` pairs (retained for `count_exclude` and `max_dirs`)
-    /// - sorted names of child directories omitted because their subtrees contain no visible files
-    pub(super) fn partition_child_dirs(
-        &self,
-        node_id: usize,
-    ) -> (Vec<(&OsStr, &Path)>, Vec<String>) {
+    /// Iterate over all immediate child directories as `(basename, norm_path)` pairs.
+    pub(super) fn child_dirs(&self, node_id: usize) -> impl Iterator<Item = (&OsStr, &Path)> {
         let node = &self.nodes[node_id];
-        let mut populated_dirs = Vec::with_capacity(node.stats.dirs.len());
-        let mut omitted_no_file_dirs = Vec::new();
-
-        for (name, &child_id) in node.stats.dirs.iter().zip(&node.child_nodes) {
-            let child = &self.nodes[child_id];
-            if child.populated {
-                populated_dirs.push((name.as_os_str(), child.norm_path.as_path()));
-            } else {
-                omitted_no_file_dirs.push(name.to_string_lossy().into_owned());
-            }
-        }
-
-        omitted_no_file_dirs.sort_unstable();
-        (populated_dirs, omitted_no_file_dirs)
+        node.stats
+            .dirs
+            .iter()
+            .zip(&node.child_nodes)
+            .map(|(name, &child_id)| (name.as_os_str(), self.nodes[child_id].norm_path.as_path()))
     }
 
-    /// Sort immediate child directory names for deterministic diagnostic output.
-    pub(super) fn sorted_child_dir_names(dirs: &[OsString]) -> Vec<String> {
-        let mut names: Vec<String> = dirs
+    /// Iterate over populated immediate child directories as `(basename, norm_path)` pairs
+    /// without allocating or sorting omitted child names.
+    pub(super) fn populated_child_dirs(
+        &self,
+        node_id: usize,
+    ) -> impl Iterator<Item = (&OsStr, &Path)> {
+        let node = &self.nodes[node_id];
+        node.stats
+            .dirs
             .iter()
-            .map(|name| name.to_string_lossy().into_owned())
+            .zip(&node.child_nodes)
+            .filter_map(|(name, &child_id)| {
+                let child = &self.nodes[child_id];
+                child
+                    .populated
+                    .then_some((name.as_os_str(), child.norm_path.as_path()))
+            })
+    }
+
+    /// Sorted names of immediate child directories omitted because their subtrees
+    /// contain no visible files. Reserved for diagnostic output (`explain`).
+    pub(super) fn omitted_child_dir_names(&self, node_id: usize) -> Vec<String> {
+        let node = &self.nodes[node_id];
+        let mut names: Vec<String> = node
+            .stats
+            .dirs
+            .iter()
+            .zip(&node.child_nodes)
+            .filter(|&(_, &child_id)| !self.nodes[child_id].populated)
+            .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect();
         names.sort_unstable();
         names
@@ -451,16 +483,22 @@ fn link_and_validate_children(
 ) -> std::result::Result<(), InvalidDirTreeError> {
     let mut first_missing: Option<(PathBuf, String, PathBuf)> = None;
     let mut resolved_children: Vec<Vec<usize>> = Vec::with_capacity(nodes.len());
-    let mut parent_links: Vec<(usize, usize)> = Vec::new();
+    let mut parent_links: Vec<(usize, ParentLink)> = Vec::new();
 
     for (parent_id, node) in nodes.iter().enumerate() {
         let mut child_ids = Vec::with_capacity(node.stats.dirs.len());
-        for name in &node.stats.dirs {
+        for (dir_slot, name) in node.stats.dirs.iter().enumerate() {
             let child = child_normalized(&node.norm_path, name);
             if let Some(&child_id) = index.get(&child) {
                 child_ids.push(child_id);
                 if child_id != parent_id {
-                    parent_links.push((child_id, parent_id));
+                    parent_links.push((
+                        child_id,
+                        ParentLink {
+                            node_id: parent_id,
+                            dir_slot,
+                        },
+                    ));
                 }
             } else {
                 let candidate = (
@@ -490,8 +528,8 @@ fn link_and_validate_children(
     for (node, child_ids) in nodes.iter_mut().zip(resolved_children) {
         node.child_nodes = child_ids;
     }
-    for (child_id, parent_id) in parent_links {
-        nodes[child_id].parent = Some(parent_id);
+    for (child_id, link) in parent_links {
+        nodes[child_id].parent = Some(link);
     }
 
     Ok(())
@@ -511,7 +549,7 @@ fn compute_populated(nodes: &mut [DirNode]) -> usize {
             }
             nodes[node_id].populated = true;
             active_count += 1;
-            current = nodes[node_id].parent;
+            current = nodes[node_id].parent.map(|link| link.node_id);
         }
     }
     active_count
@@ -527,13 +565,13 @@ fn propagate_populated_upward(nodes: &mut [DirNode]) -> usize {
         }
     }
     for id in seeds {
-        let mut current = nodes[id].parent;
+        let mut current = nodes[id].parent.map(|link| link.node_id);
         while let Some(parent_id) = current {
             if nodes[parent_id].populated {
                 break;
             }
             nodes[parent_id].populated = true;
-            current = nodes[parent_id].parent;
+            current = nodes[parent_id].parent.map(|link| link.node_id);
         }
     }
     nodes.iter().filter(|node| node.populated).count()

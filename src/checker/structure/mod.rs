@@ -110,23 +110,50 @@ impl StructureChecker {
         matches!(limit, Some(v) if v != UNLIMITED)
     }
 
+    /// Whether a child directory is excluded under the union of global and
+    /// winning-rule `count_exclude` patterns.
+    fn is_count_excluded(
+        &self,
+        child_path: &Path,
+        child_name: &OsStr,
+        rule_exclude: Option<&CompiledCountExclude>,
+    ) -> bool {
+        self.count_exclude
+            .matches_with_basename(child_path, child_name)
+            || rule_exclude
+                .is_some_and(|exclude| exclude.matches_with_basename(child_path, child_name))
+    }
+
     fn is_omitted_dir_affected_by_limits(
         &self,
         tree: &ScannedDirTree,
         entry: ScannedDirEntry<'_>,
     ) -> bool {
         let self_limits = self.resolve_limits(entry.norm_path);
-        // A zero metric (effective depth 0 or 0 subdirs) can never exceed any valid
-        // non-negative limit, so only non-zero suppressed metrics count as affected.
-        if (self_limits.effective_depth(entry.stats.depth) > 0
-            && Self::has_finite_limit(self_limits.max_depth))
-            || (!entry.stats.dirs.is_empty() && Self::has_finite_limit(self_limits.max_dirs))
+        // A zero metric (effective depth 0 or 0 countable subdirs) can never exceed
+        // any valid non-negative limit, so only non-zero suppressed metrics count as affected.
+        if self_limits.effective_depth(entry.stats.depth) > 0
+            && Self::has_finite_limit(self_limits.max_depth)
         {
             return true;
         }
-        tree.parent_norm_path(entry.id).is_some_and(|parent_norm| {
-            Self::has_finite_limit(self.resolve_limits(parent_norm).max_dirs)
-        })
+        if Self::has_finite_limit(self_limits.max_dirs)
+            && tree.child_dirs(entry.id).any(|(name, child_path)| {
+                !self.is_count_excluded(child_path, name, self_limits.count_exclude)
+            })
+        {
+            return true;
+        }
+        tree.parent_norm_path_and_name(entry.id)
+            .is_some_and(|(parent_norm, child_name)| {
+                let parent_limits = self.resolve_limits(parent_norm);
+                Self::has_finite_limit(parent_limits.max_dirs)
+                    && !self.is_count_excluded(
+                        entry.norm_path,
+                        child_name,
+                        parent_limits.count_exclude,
+                    )
+            })
     }
 
     /// Get limits for an already-normalized directory path key.
@@ -204,11 +231,10 @@ impl StructureChecker {
 
         for entry in tree.populated_entries() {
             let limits = self.resolve_limits(entry.norm_path);
-            let (populated_dirs, _) = tree.partition_child_dirs(entry.id);
             let (file_count, dir_count) = self.effective_counts_for(
                 entry.norm_path,
                 &entry.stats.files,
-                &populated_dirs,
+                tree.populated_child_dirs(entry.id),
                 limits.count_exclude,
             );
             Self::check_directory_limits(
@@ -349,24 +375,23 @@ impl StructureChecker {
     /// won limit resolution) the rule's count-exclusions. The rule's set
     /// extends — never replaces — the global set, so housekeeping excludes
     /// stay active under any rule.
-    fn effective_counts_for(
+    fn effective_counts_for<'a>(
         &self,
         norm_dir_path: &Path,
         files: &[OsString],
-        populated_dirs: &[(&OsStr, &Path)],
+        populated_dirs: impl Iterator<Item = (&'a OsStr, &'a Path)>,
         rule_exclude: Option<&CompiledCountExclude>,
     ) -> (usize, usize) {
-        rule_exclude.map_or_else(
-            || effective_counts(norm_dir_path, files, populated_dirs, &[&self.count_exclude]),
-            |rule_exclude| {
-                effective_counts(
-                    norm_dir_path,
-                    files,
-                    populated_dirs,
-                    &[&self.count_exclude, rule_exclude],
-                )
-            },
-        )
+        if let Some(rule_exclude) = rule_exclude {
+            effective_counts(
+                norm_dir_path,
+                files,
+                populated_dirs,
+                &[&self.count_exclude, rule_exclude],
+            )
+        } else {
+            effective_counts(norm_dir_path, files, populated_dirs, &[&self.count_exclude])
+        }
     }
 
     /// Calculate the warn limit using the fallback chain:
@@ -696,13 +721,12 @@ impl StructureChecker {
         let inventory = match inventory {
             DirInventorySource::ConfiguredScan(tree) => {
                 if let Some(entry) = tree.lookup_normalized(&normalized) {
+                    let omitted_no_file_dirs = tree.omitted_child_dir_names(entry.id);
                     if entry.populated {
-                        let (populated_dirs, omitted_no_file_dirs) =
-                            tree.partition_child_dirs(entry.id);
                         Self::record_count_exclude_hits(
                             entry.norm_path,
                             &entry.stats.files,
-                            &populated_dirs,
+                            tree.populated_child_dirs(entry.id),
                             &self.count_exclude,
                             limits.count_exclude,
                             &mut count_exclude,
@@ -711,7 +735,7 @@ impl StructureChecker {
                             .effective_counts_for(
                                 entry.norm_path,
                                 &entry.stats.files,
-                                &populated_dirs,
+                                tree.populated_child_dirs(entry.id),
                                 limits.count_exclude,
                             );
                         DirInventory::ConfiguredScan {
@@ -724,8 +748,6 @@ impl StructureChecker {
                             omitted_no_file_dirs,
                         }
                     } else {
-                        let omitted_no_file_dirs =
-                            ScannedDirTree::sorted_child_dir_names(&entry.stats.dirs);
                         let omitted_from_dir_limits =
                             self.is_omitted_dir_affected_by_limits(tree, entry);
                         DirInventory::NoVisibleFiles {
@@ -803,10 +825,10 @@ impl StructureChecker {
     /// Directory hits are evaluated on populated child directories only
     /// (children already omitted for having no visible files are reported
     /// separately so counts never double-subtract).
-    fn record_count_exclude_hits(
+    fn record_count_exclude_hits<'a>(
         dir_path: &Path,
         files: &[OsString],
-        populated_dirs: &[(&OsStr, &Path)],
+        populated_dirs: impl Iterator<Item = (&'a OsStr, &'a Path)>,
         global: &CompiledCountExclude,
         rule: Option<&CompiledCountExclude>,
         entries: &mut [CountExcludePattern],
@@ -843,7 +865,7 @@ impl StructureChecker {
             let child = dir_path.join(name);
             record_one(name.as_os_str(), &child, false);
         }
-        for &(name, child_path) in populated_dirs {
+        for (name, child_path) in populated_dirs {
             record_one(name, child_path, true);
         }
 
@@ -865,14 +887,14 @@ impl StructureChecker {
 /// resolved logical paths (with explicit basenames) so folded paths across the
 /// configuration root (e.g. `..` → `.`) match both path-qualified and basename
 /// patterns accurately.
-fn effective_counts(
+fn effective_counts<'a>(
     dir_path: &Path,
     files: &[OsString],
-    populated_dirs: &[(&OsStr, &Path)],
+    populated_dirs: impl Iterator<Item = (&'a OsStr, &'a Path)>,
     excludes: &[&CompiledCountExclude],
 ) -> (usize, usize) {
     if excludes.iter().all(|exclude| exclude.is_empty()) {
-        return (files.len(), populated_dirs.len());
+        return (files.len(), populated_dirs.count());
     }
 
     let is_included = |child_path: &Path, name: &OsStr| {
@@ -889,8 +911,7 @@ fn effective_counts(
         })
         .count();
     let dir_count = populated_dirs
-        .iter()
-        .filter(|&&(name, child_path)| is_included(child_path, name))
+        .filter(|&(name, child_path)| is_included(child_path, name))
         .count();
 
     (file_count, dir_count)
