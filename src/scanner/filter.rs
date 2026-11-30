@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::sync::Arc;
 
 use globset::{GlobSet, GlobSetBuilder};
@@ -69,8 +69,11 @@ impl DirectoryExclusions {
     pub(super) fn from_prefixes(prefixes: Vec<String>) -> Result<Self> {
         let mut builder = GlobSetBuilder::new();
         for prefix in &prefixes {
-            let glob = compile_logical_path_glob(prefix)?;
-            builder.add(glob);
+            builder.add(compile_logical_path_glob(prefix)?);
+            // Also match subdirectories already inside an excluded prefix (e.g. `../other`
+            // under `../**` or `vendor/sub` when scanning a subdirectory directly). Pruning
+            // remains sound because `should_prune` rejects the root and its ancestors first.
+            builder.add(compile_logical_path_glob(&format!("{prefix}/**"))?);
         }
         let matcher = builder
             .build()
@@ -86,9 +89,33 @@ impl DirectoryExclusions {
         &self.prefixes
     }
 
-    pub(super) fn is_match(&self, path: &Path) -> bool {
-        self.matcher.is_match(path)
+    /// Whether `path` can be pruned without hiding eligible descendants in `project_paths`.
+    ///
+    /// Terminal `/**` prefix pruning is only sound when every descendant extends the directory's
+    /// logical path monotonically as `<dir>/<rel>`. That fails for the root itself (normalized to
+    /// `""`, whose direct children omit a leading `/`) and for strict ancestors of a rooted
+    /// configuration root (`..`, `../..`, ...), where descending back toward the configuration
+    /// root folds `..` segments away.
+    pub(super) fn should_prune(&self, path: &Path, project_paths: &ProjectPaths) -> bool {
+        if self.matcher.is_empty() {
+            return false;
+        }
+        let logical = normalize_for_matching(&project_paths.logical(path));
+        if is_non_prunable_logical_dir(&logical, project_paths.is_rooted()) {
+            return false;
+        }
+        self.matcher.is_match(&logical)
     }
+}
+
+fn is_non_prunable_logical_dir(logical: &Path, is_rooted: bool) -> bool {
+    if logical.as_os_str().is_empty() {
+        return true;
+    }
+    is_rooted
+        && logical
+            .components()
+            .all(|component| matches!(component, Component::ParentDir))
 }
 
 pub(super) fn normalize_scanner_exclude_patterns(patterns: &[String]) -> Vec<String> {
@@ -166,10 +193,7 @@ impl FileFilter for GlobFilter {
     fn directory_pruner(&self) -> DirectoryPruner {
         let exclude_directories = self.exclude_directories.clone();
         let project_paths = self.project_paths.clone();
-        Arc::new(move |path| {
-            let logical = normalize_for_matching(&project_paths.logical(path));
-            exclude_directories.is_match(&logical)
-        })
+        Arc::new(move |path| exclude_directories.should_prune(path, &project_paths))
     }
 
     fn project_paths(&self) -> &ProjectPaths {

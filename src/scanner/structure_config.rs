@@ -303,16 +303,16 @@ impl StructureScanConfig {
         project_paths: &ProjectPaths,
         match_identity_path: bool,
     ) -> bool {
-        let logical = normalize_for_matching(&project_paths.logical(path));
         if is_dir {
             return DirectoryExclusions::from_prefixes(self.scanner_exclude_dir_names.clone())
                 .is_ok_and(|exclusions| {
-                    exclusions.is_match(&logical)
+                    exclusions.should_prune(path, project_paths)
                         || (match_identity_path
-                            && exclusions.is_match(&normalize_for_matching(path)))
+                            && exclusions.should_prune(path, &UNROOTED_PROJECT_PATHS))
                 });
         }
 
+        let logical = normalize_for_matching(&project_paths.logical(path));
         self.scanner_exclude.is_match(&logical)
             || (match_identity_path && self.scanner_exclude.is_match(normalize_for_matching(path)))
     }
@@ -325,9 +325,8 @@ impl StructureScanConfig {
         let exclusions =
             DirectoryExclusions::from_prefixes(self.scanner_exclude_dir_names.clone())?;
         Ok(std::sync::Arc::new(move |path| {
-            let logical = normalize_for_matching(&project_paths.logical(path));
-            exclusions.is_match(&logical)
-                || (match_identity_path && exclusions.is_match(&normalize_for_matching(path)))
+            exclusions.should_prune(path, &project_paths)
+                || (match_identity_path && exclusions.should_prune(path, &UNROOTED_PROJECT_PATHS))
         }))
     }
 

@@ -442,36 +442,45 @@ fn directory_scanner_walkdir_prunes_nested_excluded() {
     assert!(!result.files.iter().any(|f| f.ends_with("output.js")));
 }
 
+struct TrackingFilter {
+    inner: GlobFilter,
+    visited: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
+}
+
+impl TrackingFilter {
+    fn new(inner: GlobFilter) -> (Self, std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>) {
+        let visited = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        (
+            Self {
+                inner,
+                visited: std::sync::Arc::clone(&visited),
+            },
+            visited,
+        )
+    }
+}
+
+impl FileFilter for TrackingFilter {
+    fn should_include(&self, path: &Path) -> bool {
+        self.visited.lock().unwrap().push(path.to_path_buf());
+        self.inner.should_include(path)
+    }
+
+    fn is_scanner_excluded(&self, path: &Path) -> bool {
+        self.inner.is_scanner_excluded(path)
+    }
+
+    fn directory_pruner(&self) -> DirectoryPruner {
+        self.inner.directory_pruner()
+    }
+
+    fn project_paths(&self) -> &ProjectPaths {
+        self.inner.project_paths()
+    }
+}
+
 #[test]
 fn directory_scanner_scan_prunes_excluded_directories_both_walkers() {
-    use std::sync::{Arc, Mutex};
-
-    use super::GlobFilter;
-
-    struct TrackingFilter {
-        inner: GlobFilter,
-        visited: Arc<Mutex<Vec<PathBuf>>>,
-    }
-
-    impl FileFilter for TrackingFilter {
-        fn should_include(&self, path: &Path) -> bool {
-            self.visited.lock().unwrap().push(path.to_path_buf());
-            self.inner.should_include(path)
-        }
-
-        fn is_scanner_excluded(&self, path: &Path) -> bool {
-            self.inner.is_scanner_excluded(path)
-        }
-
-        fn directory_pruner(&self) -> DirectoryPruner {
-            self.inner.directory_pruner()
-        }
-
-        fn project_paths(&self) -> &ProjectPaths {
-            self.inner.project_paths()
-        }
-    }
-
     let temp_dir = TempDir::new().unwrap();
     let src = temp_dir.path().join("src");
     let git_obj = temp_dir.path().join(".git").join("objects").join("00");
@@ -484,20 +493,17 @@ fn directory_scanner_scan_prunes_excluded_directories_both_walkers() {
     std::fs::write(vendor_deep.join("dep.rs"), "pub fn dep() {}").unwrap();
 
     for use_gitignore in [false, true] {
-        let visited = Arc::new(Mutex::new(Vec::new()));
         let project_paths = ProjectPaths::rooted_with_cwd(
             temp_dir.path().to_path_buf(),
             temp_dir.path().to_path_buf(),
         );
-        let filter = TrackingFilter {
-            inner: GlobFilter::with_project_paths(
-                Vec::new(),
-                &[".git/**".to_string(), "vendor/**".to_string()],
-                project_paths,
-            )
-            .unwrap(),
-            visited: Arc::clone(&visited),
-        };
+        let inner = GlobFilter::with_project_paths(
+            Vec::new(),
+            &[".git/**".to_string(), "vendor/**".to_string()],
+            project_paths,
+        )
+        .unwrap();
+        let (filter, visited) = TrackingFilter::new(inner);
 
         let scanner = DirectoryScanner::with_gitignore(filter, use_gitignore);
         let files = scanner.scan(temp_dir.path()).unwrap();
@@ -517,6 +523,75 @@ fn directory_scanner_scan_prunes_excluded_directories_both_walkers() {
                 .iter()
                 .any(|p| p.starts_with(temp_dir.path().join("vendor"))),
             "use_gitignore={use_gitignore}: walker should prune vendor before visiting files inside"
+        );
+    }
+}
+
+#[test]
+fn directory_scanner_wildcard_exclude_keeps_root_files_and_prunes_subdirs_both_walkers() {
+    let temp_dir = TempDir::new().unwrap();
+    let nested = temp_dir.path().join("sub").join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(temp_dir.path().join("main.rs"), "fn main() {}").unwrap();
+    std::fs::write(nested.join("lib.rs"), "pub fn lib() {}").unwrap();
+
+    for use_gitignore in [false, true] {
+        let project_paths = ProjectPaths::rooted_with_cwd(
+            temp_dir.path().to_path_buf(),
+            temp_dir.path().to_path_buf(),
+        );
+        let inner =
+            GlobFilter::with_project_paths(Vec::new(), &["*/**".to_string()], project_paths)
+                .unwrap();
+        let (filter, visited) = TrackingFilter::new(inner);
+
+        let scanner = DirectoryScanner::with_gitignore(filter, use_gitignore);
+        let files = scanner.scan(temp_dir.path()).unwrap();
+
+        assert_eq!(files.len(), 1, "use_gitignore={use_gitignore}");
+        assert!(files[0].ends_with("main.rs"));
+        assert!(
+            !visited
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|p| p.starts_with(temp_dir.path().join("sub"))),
+            "use_gitignore={use_gitignore}: sub should be pruned without visiting nested files"
+        );
+    }
+}
+
+#[test]
+fn directory_scanner_parent_exclude_keeps_config_root_and_prunes_siblings_both_walkers() {
+    let temp_dir = TempDir::new().unwrap();
+    let team = temp_dir.path().join("team");
+    let pkg = team.join("pkg");
+    let other_pkg_deep = team.join("other_pkg").join("deep");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::create_dir_all(&other_pkg_deep).unwrap();
+    std::fs::write(team.join("sibling.rs"), "pub fn sibling() {}").unwrap();
+    std::fs::write(other_pkg_deep.join("other.rs"), "pub fn other() {}").unwrap();
+    std::fs::write(pkg.join("main.rs"), "fn main() {}").unwrap();
+
+    for use_gitignore in [false, true] {
+        let project_paths = ProjectPaths::rooted_with_cwd(pkg.clone(), team.clone());
+        let inner =
+            GlobFilter::with_project_paths(Vec::new(), &["../**".to_string()], project_paths)
+                .unwrap();
+        let (filter, visited) = TrackingFilter::new(inner);
+
+        let scanner = DirectoryScanner::with_gitignore(filter, use_gitignore);
+        let files = scanner.scan(&team).unwrap();
+
+        assert_eq!(files.len(), 1, "use_gitignore={use_gitignore}");
+        assert!(files[0].ends_with("main.rs"));
+        assert!(
+            !visited
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|p| p.starts_with(team.join("other_pkg"))),
+            "use_gitignore={use_gitignore}: excluded sibling subtree should be pruned"
         );
     }
 }

@@ -397,3 +397,65 @@ fn unrooted_relative_scan_retains_identity_path_compatibility() {
     );
     assert!(!result.dir_stats.keys().any(|path| path.ends_with("vendor")));
 }
+
+#[test]
+fn scan_with_structure_wildcard_exclude_keeps_root_files_and_prunes_subdirs() {
+    let temp_dir = TempDir::new().unwrap();
+    let sub = temp_dir.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(temp_dir.path().join("main.rs"), "fn main() {}").unwrap();
+    std::fs::write(sub.join("lib.rs"), "pub fn lib() {}").unwrap();
+
+    let config = StructureScanConfig::new(TestConfigParams {
+        scanner_exclude_patterns: vec!["*/**".to_string()],
+        ..Default::default()
+    })
+    .unwrap();
+
+    for use_gitignore in [false, true] {
+        let scanner = DirectoryScanner::with_gitignore(
+            RootedAcceptAllFilter::new(temp_dir.path()),
+            use_gitignore,
+        );
+        let result = scanner
+            .scan_with_structure(temp_dir.path(), Some(&config))
+            .unwrap();
+
+        assert_eq!(result.files.len(), 1, "use_gitignore={use_gitignore}");
+        assert!(result.files[0].ends_with("main.rs"));
+        assert!(!result.dir_stats.contains_key(&sub));
+        let root_stats = &result.dir_stats[temp_dir.path()];
+        assert_eq!(root_stats.files.len(), 1);
+        assert!(root_stats.dirs.is_empty());
+    }
+}
+
+#[test]
+fn scan_with_structure_parent_exclude_keeps_config_root_and_prunes_excluded_siblings() {
+    let temp_dir = TempDir::new().unwrap();
+    let team = temp_dir.path().join("team");
+    let pkg = team.join("pkg");
+    let other_pkg = team.join("other_pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::create_dir_all(&other_pkg).unwrap();
+    std::fs::write(team.join("sibling.rs"), "pub fn sibling() {}").unwrap();
+    std::fs::write(other_pkg.join("other.rs"), "pub fn other() {}").unwrap();
+    std::fs::write(pkg.join("main.rs"), "fn main() {}").unwrap();
+
+    let config = StructureScanConfig::new(TestConfigParams {
+        scanner_exclude_patterns: vec!["../**".to_string()],
+        ..Default::default()
+    })
+    .unwrap();
+
+    for use_gitignore in [false, true] {
+        let scanner =
+            DirectoryScanner::with_gitignore(RootedAcceptAllFilter::new(&pkg), use_gitignore);
+        let result = scanner.scan_with_structure(&team, Some(&config)).unwrap();
+
+        assert_eq!(result.files.len(), 1, "use_gitignore={use_gitignore}");
+        assert!(result.files[0].ends_with("main.rs"));
+        assert!(result.dir_stats.contains_key(&pkg));
+        assert!(!result.dir_stats.contains_key(&other_pkg));
+    }
+}

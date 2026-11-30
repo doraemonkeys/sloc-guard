@@ -104,6 +104,39 @@ fn file_only_exclusion_does_not_prune_a_same_named_directory() {
 }
 
 #[test]
+fn scanner_exclude_directory_check_preserves_config_root_and_ancestors() {
+    let config_root = PathBuf::from("/repo/team/pkg");
+    let project_paths =
+        ProjectPaths::rooted_with_cwd(config_root.clone(), PathBuf::from("/repo/team"));
+
+    let wildcard = StructureScanConfig::builder()
+        .scanner_exclude(vec!["*/**".to_string()])
+        .build()
+        .unwrap();
+    assert!(!wildcard.is_scanner_excluded_with_project_paths(&config_root, true, &project_paths));
+    assert!(wildcard.is_scanner_excluded_with_project_paths(
+        &config_root.join("sub"),
+        true,
+        &project_paths,
+    ));
+
+    let parent = StructureScanConfig::builder()
+        .scanner_exclude(vec!["../**".to_string()])
+        .build()
+        .unwrap();
+    assert!(!parent.is_scanner_excluded_with_project_paths(
+        Path::new("/repo/team"),
+        true,
+        &project_paths,
+    ));
+    assert!(parent.is_scanner_excluded_with_project_paths(
+        Path::new("/repo/team/other_pkg"),
+        true,
+        &project_paths,
+    ));
+}
+
+#[test]
 fn structure_scan_config_extracts_directory_prefixes() {
     let config = StructureScanConfig::new(TestConfigParams {
         scanner_exclude_patterns: vec!["target/**".to_string(), "node_modules/**".to_string()],

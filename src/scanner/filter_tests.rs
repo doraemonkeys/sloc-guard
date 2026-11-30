@@ -143,3 +143,59 @@ fn unrooted_directory_pruner_matches_trailing_slash_scan_root() {
     assert!(pruner(Path::new("./src/")));
     assert!(!pruner(Path::new("other/")));
 }
+
+#[test]
+fn directory_pruner_never_prunes_configuration_root_under_wildcard_exclude() {
+    let project_root = PathBuf::from("/repo");
+    let project_paths = ProjectPaths::rooted_with_cwd(project_root.clone(), project_root.clone());
+    let filter =
+        GlobFilter::with_project_paths(Vec::new(), &["*/**".to_string()], project_paths).unwrap();
+    let pruner = filter.directory_pruner();
+
+    assert!(!pruner(&project_root));
+    assert!(!pruner(&project_root.join(".")));
+    assert!(pruner(&project_root.join("src")));
+    assert!(pruner(&project_root.join("src/nested")));
+    assert!(filter.should_include(&project_root.join("main.rs")));
+    assert!(!filter.should_include(&project_root.join("src/lib.rs")));
+
+    let unrooted = GlobFilter::new(Vec::new(), &["*/**".to_string()]).unwrap();
+    let unrooted_pruner = unrooted.directory_pruner();
+    assert!(!unrooted_pruner(Path::new(".")));
+    assert!(!unrooted_pruner(Path::new("./")));
+    assert!(unrooted_pruner(Path::new("src")));
+}
+
+#[test]
+fn directory_pruner_keeps_config_root_ancestors_traversable_and_prunes_siblings() {
+    let config_root = PathBuf::from("/repo/team/pkg");
+    let invocation_cwd = PathBuf::from("/repo/team");
+    let project_paths = ProjectPaths::rooted_with_cwd(config_root.clone(), invocation_cwd);
+    let filter =
+        GlobFilter::with_project_paths(Vec::new(), &["../**".to_string()], project_paths).unwrap();
+    let pruner = filter.directory_pruner();
+
+    assert!(!pruner(&config_root));
+    assert!(!pruner(Path::new("/repo/team")));
+    assert!(!pruner(Path::new("/repo")));
+    assert!(pruner(Path::new("/repo/team/other_pkg")));
+    assert!(pruner(Path::new("/repo/other_team")));
+    assert!(!pruner(&config_root.join("src")));
+
+    let unrooted = GlobFilter::new(Vec::new(), &["../**".to_string()]).unwrap();
+    assert!(unrooted.directory_pruner()(Path::new("..")));
+}
+
+#[test]
+fn directory_pruner_prunes_descendants_of_excluded_prefix() {
+    let project_root = PathBuf::from("/repo");
+    let project_paths = ProjectPaths::rooted_with_cwd(project_root.clone(), project_root.clone());
+    let filter =
+        GlobFilter::with_project_paths(Vec::new(), &["vendor/**".to_string()], project_paths)
+            .unwrap();
+    let pruner = filter.directory_pruner();
+
+    assert!(pruner(&project_root.join("vendor")));
+    assert!(pruner(&project_root.join("vendor/sub")));
+    assert!(!pruner(&project_root.join("src")));
+}

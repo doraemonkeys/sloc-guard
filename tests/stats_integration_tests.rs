@@ -690,6 +690,82 @@ fn stats_summary_cli_exclude_pattern() {
 }
 
 #[test]
+fn stats_summary_wildcard_exclude_keeps_root_files() {
+    let fixture = TestFixture::new();
+    fixture.create_config(
+        r#"
+version = "2"
+
+[scanner]
+exclude = ["*/**"]
+
+[content]
+extensions = ["rs"]
+"#,
+    );
+    fixture.create_rust_file("main.rs", 10);
+    fixture.create_rust_file("sub/lib.rs", 20);
+
+    for extra_args in [vec!["--no-gitignore"], vec![]] {
+        let mut args = vec![
+            "stats",
+            "summary",
+            ".",
+            "--no-sloc-cache",
+            "--format",
+            "json",
+        ];
+        args.extend(extra_args);
+        sloc_guard!()
+            .current_dir(fixture.path())
+            .args(&args)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("\"total_files\": 1"));
+    }
+}
+
+#[test]
+fn stats_summary_parent_exclude_keeps_config_root_files() {
+    let fixture = TestFixture::new();
+    fixture.create_file(
+        "team/pkg/.sloc-guard.toml",
+        r#"
+version = "2"
+
+[scanner]
+exclude = ["../**"]
+
+[content]
+extensions = ["rs"]
+"#,
+    );
+    fixture.create_rust_file("team/sibling.rs", 10);
+    fixture.create_rust_file("team/other_pkg/other.rs", 15);
+    fixture.create_rust_file("team/pkg/main.rs", 20);
+
+    for extra_args in [vec![], vec!["--no-gitignore"]] {
+        let mut args = vec![
+            "stats",
+            "summary",
+            "-c",
+            "pkg/.sloc-guard.toml",
+            ".",
+            "--no-sloc-cache",
+            "--format",
+            "json",
+        ];
+        args.extend(extra_args);
+        sloc_guard!()
+            .current_dir(fixture.path().join("team"))
+            .args(&args)
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("\"total_files\": 1"));
+    }
+}
+
+#[test]
 fn stats_cli_exclude_from_subdirectory_is_invocation_relative() {
     let fixture = TestFixture::new();
     fixture.create_config(BASIC_CONFIG_V2);
